@@ -8,6 +8,11 @@ import { helpText } from './i18n.js';
 
 const RETENTION_DAYS = 120; // reports kept for streaks
 
+// Kept in memory while the Worker instance is warm (saves a getMe call and
+// repeated writes on every update).
+let cachedBotInfo = null;
+const seen = new Set();
+
 const isGroup = (ctx) => ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -38,7 +43,10 @@ async function cleanup(database) {
 }
 
 function createBot(env) {
-  const bot = new Bot(env.BOT_TOKEN, env.API_ROOT ? { client: { apiRoot: env.API_ROOT } } : undefined);
+  const cfg = {};
+  if (env.API_ROOT) cfg.client = { apiRoot: env.API_ROOT };
+  if (cachedBotInfo) cfg.botInfo = cachedBotInfo;     // skips getMe on every update
+  const bot = new Bot(env.BOT_TOKEN, cfg);
   const notify = (text) => seats.notifyAdmins(bot, env, text);
 
   // is this user allowed to run admin commands in this chat?
@@ -191,11 +199,13 @@ function createBot(env) {
 
       await db.registerGroup(env.DB, chat.id, chat.title);
       await db.addMember(env.DB, chat.id, user.id, user.username || user.first_name, logic.todayTehran());
+      seen.add(`${chat.id}:${user.id}`);
       await db.logEvent(env.DB, 'join', chat.id, user.id);
     }
 
     if (wasIn && !isIn) {
       await db.removeMember(env.DB, chat.id, user.id);
+      seen.delete(`${chat.id}:${user.id}`);
       if (lg) {
         await db.logEvent(env.DB, 'leave', chat.id, user.id);
         const u = await db.getUser(env.DB, user.id);
@@ -219,27 +229,40 @@ function createBot(env) {
 
     // Language rule: no Persian / Arabic script
     if (logic.hasPersianArabic(text)) {
-      try {
-        await ctx.deleteMessage();
-      } catch {
+      const [deleted, prev] = await Promise.all([
+        ctx.deleteMessage().then(() => true, () => false),
+        db.getState(env.DB, chatId, 'persian_warn'),
+      ]);
+      if (!deleted) {
         await notify(`Could not delete Persian message in chat ${chatId}. Give the bot "Delete messages" permission.`);
       }
-      const prev = await db.getState(env.DB, chatId, 'persian_warn');
-      if (prev) await ctx.api.deleteMessage(chatId, Number(prev)).catch(() => {});
       const name = esc(ctx.from.first_name || ctx.from.username || 'User');
-      const m = await ctx.reply(
-        `Persisch ist nicht erlaubt\n👤 <a href="tg://user?id=${ctx.from.id}">${name}</a> (ID: <code>${ctx.from.id}</code>)`,
-        { parse_mode: 'HTML' }
-      );
+      const [m] = await Promise.all([
+        ctx.reply(
+          `Persisch ist nicht erlaubt\n👤 <a href="tg://user?id=${ctx.from.id}">${name}</a> (ID: <code>${ctx.from.id}</code>)`,
+          { parse_mode: 'HTML' }
+        ),
+        prev ? ctx.api.deleteMessage(chatId, Number(prev)).catch(() => {}) : null,
+      ]);
       await db.setState(env.DB, chatId, 'persian_warn', String(m.message_id));
       return;
     }
 
-    await db.registerGroup(env.DB, chatId, ctx.chat.title);
-    await db.addMember(env.DB, chatId, ctx.from.id, ctx.from.username || ctx.from.first_name, logic.todayTehran());
+    // register group + member once per warm instance, in one DB round trip
+    const key = `${chatId}:${ctx.from.id}`;
+    if (!seen.has(key)) {
+      await db.touchMember(env.DB, chatId, ctx.chat.title, ctx.from.id,
+        ctx.from.username || ctx.from.first_name, logic.todayTehran());
+      seen.add(key);
+    }
 
     if (logic.classifyMessage(text, 0) === 'ignore') return;   // no #bericht tag
-    const limit = await db.getSettings(env.DB, chatId);
+    const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 30 }).toISODate();
+    const hash = logic.textHash(text);
+    const [limit, isCopy] = await Promise.all([
+      db.getSettings(env.DB, chatId),
+      db.isCopy(env.DB, chatId, hash, since),
+    ]);
     const result = logic.classifyMessage(text, limit);
 
     const reply = (msg) => ctx.reply(msg, { reply_parameters: { message_id: ctx.message.message_id } });
@@ -248,9 +271,7 @@ function createBot(env) {
       return reply(`⚠️ Report too short. Minimum is ${limit} characters, yours has ${text.length}.`);
     }
 
-    const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 30 }).toISODate();
-    const hash = logic.textHash(text);
-    if (await db.isCopy(env.DB, chatId, hash, since)) {
+    if (isCopy) {
       return reply('❌ Rejected: this text matches a report already submitted.');
     }
 
@@ -269,7 +290,9 @@ function createBot(env) {
 export default {
   async fetch(request, env) {
     const bot = createBot(env);
-    return webhookCallback(bot, 'cloudflare-mod')(request);
+    const res = await webhookCallback(bot, 'cloudflare-mod')(request);
+    if (!cachedBotInfo && bot.isInited()) cachedBotInfo = bot.botInfo;
+    return res;
   },
 
   async scheduled(event, env) {

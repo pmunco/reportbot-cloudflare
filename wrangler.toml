@@ -13,3 +13,7 @@ crons = ["30 20 * * *", "*/10 * * * *", "30 16 * * *"]  # 00:00 Tehran report / 
 
 [vars]
 # Non-secret environment variables can go here
+
+# Run the Worker close to the D1 database (fewer slow round trips)
+[placement]
+mode = "smart"

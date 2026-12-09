@@ -314,3 +314,54 @@ export async function countReportsOnDate(db, date) {
   ).bind(date).first();
   return r?.c || 0;
 }
+
+/** Register group + member in ONE database round trip. */
+export async function touchMember(db, chatId, title, userId, username, joinedAt) {
+  await db.batch([
+    db.prepare('INSERT OR REPLACE INTO groups (chat_id, title) VALUES (?, ?)').bind(chatId, title),
+    db.prepare(
+      `INSERT INTO members (chat_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username`
+    ).bind(chatId, userId, username, joinedAt),
+  ]);
+}
+
+// ---- state delete ----
+export async function delState(db, chatId, key) {
+  await db.prepare('DELETE FROM bot_state WHERE chat_id = ? AND key = ?').bind(chatId, key).run();
+}
+
+// ---- support inbox ----
+export async function addSupportMessage(db, user, text, ts) {
+  const r = await db.prepare(
+    "INSERT INTO support_messages (user_id, username, first_name, text, created_at, status) VALUES (?, ?, ?, ?, ?, 'open')"
+  ).bind(user.user_id, user.username ?? null, user.first_name ?? null, text, ts).run();
+  return r.meta.last_row_id;
+}
+
+export async function getSupportMessage(db, id) {
+  return await db.prepare('SELECT * FROM support_messages WHERE id = ?').bind(id).first();
+}
+
+export async function listOpenSupport(db, limit = 8) {
+  const r = await db.prepare(
+    "SELECT * FROM support_messages WHERE status = 'open' ORDER BY id DESC LIMIT ?"
+  ).bind(limit).all();
+  return r.results || [];
+}
+
+export async function countOpenSupport(db) {
+  const r = await db.prepare("SELECT COUNT(*) c FROM support_messages WHERE status = 'open'").first();
+  return r?.c || 0;
+}
+
+export async function setSupportStatus(db, id, status) {
+  await db.prepare('UPDATE support_messages SET status = ? WHERE id = ?').bind(status, id).run();
+}
+
+export async function countRecentSupport(db, userId, since) {
+  const r = await db.prepare(
+    'SELECT COUNT(*) c FROM support_messages WHERE user_id = ? AND created_at >= ?'
+  ).bind(userId, since).first();
+  return r?.c || 0;
+}

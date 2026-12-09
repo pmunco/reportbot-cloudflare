@@ -32,8 +32,10 @@ export async function kickUser(bot, chatId, userId) {
 // Students currently in the group = all members minus admins (incl. the bot)
 export async function usedSeats(bot, env, chatId) {
   try {
-    const total = await bot.api.getChatMemberCount(chatId);
-    const admins = await bot.api.getChatAdministrators(chatId);
+    const [total, admins] = await Promise.all([
+      bot.api.getChatMemberCount(chatId),
+      bot.api.getChatAdministrators(chatId),
+    ]);
     return Math.max(0, total - admins.length);
   } catch (e) {
     console.error('usedSeats fallback', e);
@@ -42,8 +44,10 @@ export async function usedSeats(bot, env, chatId) {
 }
 
 export async function freeSeats(bot, env, g) {
-  const used = await usedSeats(bot, env, g.chat_id);
-  const pending = await db.countActiveInvites(env.DB, g.chat_id);
+  const [used, pending] = await Promise.all([
+    usedSeats(bot, env, g.chat_id),
+    db.countActiveInvites(env.DB, g.chat_id),
+  ]);
   return g.capacity - used - pending;
 }
 
@@ -211,7 +215,8 @@ export async function buildSummary(bot, env) {
   lines.push('', 'Last 24h:',
     `joins ${ev.join || 0} · leaves ${ev.leave || 0} · uninvited kicks ${ev.kick_uninvited || 0} · missed-day kicks ${ev.kick_missed || 0}`,
     `links sent ${ev.invite || 0} · links expired ${ev.expire || 0}`,
-    `reports today: ${await db.countReportsOnDate(env.DB, logic.todayTehran())}`);
+    `reports today: ${await db.countReportsOnDate(env.DB, logic.todayTehran())}`,
+    `📥 open support messages: ${await db.countOpenSupport(env.DB)}`);
   return lines.join('\n');
 }
 

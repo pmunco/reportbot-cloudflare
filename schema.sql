@@ -97,3 +97,15 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_invites_user ON invites(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_invites_chat ON invites(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+
+-- ===== v6: support inbox =====
+CREATE TABLE IF NOT EXISTS support_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    first_name TEXT,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open'
+);
+CREATE INDEX IF NOT EXISTS idx_support_status ON support_messages(status, id);

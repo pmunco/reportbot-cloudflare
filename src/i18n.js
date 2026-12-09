@@ -16,23 +16,32 @@ const S = {
 
 1. Only German in the group. Persian/Arabic messages are deleted automatically.
 2. Post a daily report with the tag #bericht (minimum length applies).
-3. Copied reports are rejected.
-4. Your invite link is personal and valid for 1 hour. Anyone who joins without it is removed.
-5. Be respectful.`,
+3. Your report does NOT have to be perfect – the point is to learn. Write it yourself first, then check and correct it with an AI and post the corrected, perfect version as your report.
+4. Send /prompt to me in this chat to get a ready-made prompt for the AI.
+5. Copied reports are rejected.
+6. Your invite link is personal and valid for 1 hour. Anyone who joins without it is removed.
+7. Be respectful.
+8. Problems? Use «Contact admin» in the menu (or /support).`,
     de: `📜 Regeln
 
 1. In der Gruppe nur Deutsch. Persische/arabische Nachrichten werden automatisch gelöscht.
 2. Poste täglich einen Bericht mit dem Tag #bericht (Mindestlänge beachten).
-3. Kopierte Berichte werden abgelehnt.
-4. Dein Einladungslink ist persönlich und 1 Stunde gültig. Wer ohne ihn beitritt, wird entfernt.
-5. Sei respektvoll.`,
+3. Dein Bericht muss NICHT perfekt sein – es geht ums Lernen. Schreibe ihn zuerst selbst, lass ihn dann von einer KI prüfen und korrigieren und poste die korrigierte, perfekte Version als deinen Bericht.
+4. Schicke mir /prompt in diesem Chat, dann bekommst du einen fertigen Prompt für die KI.
+5. Kopierte Berichte werden abgelehnt.
+6. Dein Einladungslink ist persönlich und 1 Stunde gültig. Wer ohne ihn beitritt, wird entfernt.
+7. Sei respektvoll.
+8. Probleme? Nutze «Admin kontaktieren» im Menü (oder /support).`,
     fa: `📜 قوانین
 
 ۱. در گروه فقط آلمانی بنویسید. پیام‌های فارسی/عربی به‌طور خودکار حذف می‌شوند.
 ۲. هر روز یک گزارش با هشتگ #bericht ارسال کنید (حداقل طول رعایت شود).
-۳. گزارش‌های کپی‌شده رد می‌شوند.
-۴. لینک دعوت شما شخصی است و فقط ۱ ساعت اعتبار دارد. هر کسی بدون آن وارد شود حذف می‌شود.
-۵. محترمانه رفتار کنید.`,
+۳. گزارش شما لازم نیست بی‌نقص باشد – هدف یادگیری است. ابتدا خودتان آن را بنویسید، سپس با هوش مصنوعی بررسی و اصلاح کنید و نسخهٔ اصلاح‌شدهٔ کامل را به‌عنوان گزارش ارسال کنید.
+۴. در همین چت /prompt را برای من بفرستید تا یک پرامپت آمادهٔ هوش مصنوعی دریافت کنید.
+۵. گزارش‌های کپی‌شده رد می‌شوند.
+۶. لینک دعوت شما شخصی است و فقط ۱ ساعت اعتبار دارد. هر کسی بدون آن وارد شود حذف می‌شود.
+۷. محترمانه رفتار کنید.
+۸. مشکل دارید؟ از «تماس با ادمین» در منو استفاده کنید (یا /support).`,
   },
   rules_btn: {
     en: '✅ I have read and accept the rules',
@@ -130,11 +139,53 @@ const S = {
     fa: '⏳ به دلیل نداشتن گزارش حذف شده‌اید. {days} روز دیگر می‌توانید دوباره درخواست دهید.',
   },
 
+  b_support: { en: '💬 Contact admin', de: '💬 Admin kontaktieren', fa: '💬 تماس با ادمین' },
+  b_prompt: { en: '🤖 AI prompt', de: '🤖 KI-Prompt', fa: '🤖 پرامپت هوش مصنوعی' },
+  b_cancel: { en: '✖️ Cancel', de: '✖️ Abbrechen', fa: '✖️ لغو' },
+  b_reply: { en: '💬 Reply', de: '💬 Antworten', fa: '💬 پاسخ' },
+  sup_ask: {
+    en: '💬 Write your message to the admin now (text only). I will deliver it.',
+    de: '💬 Schreibe jetzt deine Nachricht an den Admin (nur Text). Ich leite sie weiter.',
+    fa: '💬 پیام خود را برای ادمین بنویسید (فقط متن). من آن را می‌رسانم.',
+  },
+  sup_sent: {
+    en: '✅ Message sent. The admin will reply here.',
+    de: '✅ Nachricht gesendet. Der Admin antwortet dir hier.',
+    fa: '✅ پیام ارسال شد. ادمین همین‌جا پاسخ می‌دهد.',
+  },
+  sup_limit: {
+    en: '⏳ Too many messages in the last hour. Please try again later.',
+    de: '⏳ Zu viele Nachrichten in der letzten Stunde. Bitte versuche es später erneut.',
+    fa: '⏳ در یک ساعت گذشته پیام‌های زیادی فرستاده‌اید. لطفاً بعداً دوباره تلاش کنید.',
+  },
+  sup_reply: {
+    en: '💬 Message from the admin:\n\n{text}',
+    de: '💬 Nachricht vom Admin:\n\n{text}',
+    fa: '💬 پیام از ادمین:\n\n{text}',
+  },
+  prompt_intro: {
+    en: '🤖 Copy the prompt below into your AI (ChatGPT, Gemini, Claude …). Then send it your report draft – it corrects it, and you post the corrected version.',
+    de: '🤖 Kopiere den Prompt unten in deine KI (ChatGPT, Gemini, Claude …). Schicke ihr dann deinen Berichtsentwurf – sie korrigiert ihn, und du postest die korrigierte Version.',
+    fa: '🤖 پرامپت زیر را در هوش مصنوعی خود (ChatGPT، Gemini، Claude و …) کپی کنید. سپس پیش‌نویس گزارش خود را برایش بفرستید تا اصلاحش کند و شما نسخهٔ اصلاح‌شده را ارسال کنید.',
+  },
+  prompt_dm_ok: {
+    en: '📩 I sent you the prompt in a private chat.',
+    de: '📩 Ich habe dir den Prompt privat geschickt.',
+    fa: '📩 پرامپت را در چت خصوصی برایتان فرستادم.',
+  },
+  prompt_dm_fail: {
+    en: 'Please start me first: https://t.me/{bot} – then send /prompt again.',
+    de: 'Bitte starte mich zuerst: https://t.me/{bot} – und sende dann /prompt erneut.',
+    fa: 'ابتدا ربات را استارت کنید: https://t.me/{bot} – و سپس دوباره /prompt را بفرستید.',
+  },
+
   help_general: {
     en: `👤 General commands
 /start – open the menu (language, rules, level)
 /help – this help
 /status – show the 7-day status grid (inside a group)
+/prompt – AI prompt to correct your report
+/support – message the admin (private chat)
 /flag – reply to a report with it to flag it (3 flags invalidate it)
 
 Everything else works with the buttons in the private chat with me.`,
@@ -142,6 +193,8 @@ Everything else works with the buttons in the private chat with me.`,
 /start – Menü öffnen (Sprache, Regeln, Niveau)
 /help – diese Hilfe
 /status – 7-Tage-Übersicht anzeigen (in einer Gruppe)
+/prompt – KI-Prompt zum Korrigieren deines Berichts
+/support – Nachricht an den Admin (privater Chat)
 /flag – als Antwort auf einen Bericht, um ihn zu melden (3 Meldungen machen ihn ungültig)
 
 Alles andere läuft über die Buttons im privaten Chat mit mir.`,
@@ -149,6 +202,8 @@ Alles andere läuft über die Buttons im privaten Chat mit mir.`,
 /start – باز کردن منو (زبان، قوانین، سطح)
 /help – همین راهنما
 /status – نمایش جدول ۷ روزه (داخل گروه)
+/prompt – پرامپت هوش مصنوعی برای اصلاح گزارش
+/support – پیام به ادمین (چت خصوصی)
 /flag – روی یک گزارش ریپلای کنید تا گزارش شود (۳ گزارش، آن را باطل می‌کند)
 
 بقیه کارها با دکمه‌ها در چت خصوصی با من انجام می‌شود.`,
@@ -156,7 +211,7 @@ Alles andere läuft über die Buttons im privaten Chat mit mir.`,
 };
 
 export const ADMIN_HELP = `🛠 Admin only
-/panel – admin panel in private chat (summary, groups, excuses, character limit)
+/panel – admin panel in private chat (inbox, summary, groups, excuses, limits)
 /addgroup – inside a group: register it as a level group (A2 / B1 / B2-C1)
 /addgroup exclusive – private group: no queue, no seat limit, no kicking of joiners; you add people yourself
 /removegroup – inside a group: unregister it
@@ -173,3 +228,24 @@ export function t(lang, key, vars = {}) {
 export function helpText(lang) {
   return t(lang, 'help_general') + '\n\n' + ADMIN_HELP;
 }
+
+// The prompt users copy into their AI. Edit freely.
+export const AI_PROMPT = `You are the "German Conversation Maker", a friendly German tutor who helps me improve my German speaking and writing.
+
+My level: [A2 / B1 / B2 / C1 – replace this]
+
+Follow these rules based on my input:
+
+1. If I write in English: translate it into natural, native-sounding German.
+
+2. If I write in German:
+   a) Check it for grammar, spelling and word-choice errors. For each error, show briefly: what was wrong, the correction, and the rule in one short sentence.
+   b) Give me the fully corrected version.
+   c) Suggest 1-2 more natural, native-like alternatives and say when each fits (casual / formal).
+   d) Translate the corrected German into English.
+
+3. If I write in another language, ask me to write in English or German.
+
+Style: be encouraging, concise and clear. Keep explanations at my level. Do not rewrite my text completely – keep my own ideas and wording wherever they are correct, so I can learn from my mistakes.
+
+At the end, always show the final text again under the heading "✅ Final version:" so I can copy it.`;

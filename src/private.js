@@ -3,9 +3,19 @@ import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
-import { t, helpText, LANGS } from './i18n.js';
+import { t, helpText, LANGS, AI_PROMPT } from './i18n.js';
 
 const { LEVELS, levelLabel } = seats;
+
+const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const SUPPORT_WINDOW = 1800;   // seconds a user has to type the support message
+const REPLY_WINDOW = 900;      // seconds an admin has to type a reply
+
+/** Send the AI prompt (intro + copyable block). Throws if the user can't be messaged. */
+export async function sendPrompt(api, chatId, lang) {
+  await api.sendMessage(chatId, t(lang, 'prompt_intro'));
+  await api.sendMessage(chatId, `<pre>${escHtml(AI_PROMPT)}</pre>`, { parse_mode: 'HTML' });
+}
 
 export function registerPrivate(bot, env) {
   const isAdmin = (id) => seats.isAdminId(env, id);
@@ -52,17 +62,24 @@ export function registerPrivate(bot, env) {
     kb.text(t(lang, 'b_streak'), 'streak').text(t(lang, 'b_lb'), 'lb').row();
     kb.text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem')
       .text(t(lang, 'b_lang'), 'langmenu').row();
+    kb.text(t(lang, 'b_prompt'), 'prompt').text(t(lang, 'b_support'), 'sup').row();
     kb.text(t(lang, 'b_rules'), 'rules').text(t(lang, 'b_help'), 'help').row();
     if (isAdmin(ctx.from.id)) kb.text('🛠 Admin panel', 'a:menu').row();
     return show(ctx, t(lang, 'menu'), kb);
   }
 
-  // Runs handler only when language + rules are done, otherwise starts onboarding
+  // Returns the user when language + rules are done, otherwise starts onboarding and returns null
+  async function gate(ctx) {
+    const user = await getUser(ctx);
+    if (!user.lang) { await showLang(ctx); return null; }
+    if (!user.rules_ok) { await showRules(ctx, user, true); return null; }
+    return user;
+  }
+
   const guarded = (fn) => async (ctx) => {
     await ctx.answerCallbackQuery?.().catch(() => {});
-    const user = await getUser(ctx);
-    if (!user.lang) return showLang(ctx);
-    if (!user.rules_ok) return showRules(ctx, user, true);
+    const user = await gate(ctx);
+    if (!user) return;
     return fn(ctx, user, user.lang);
   };
 
@@ -205,17 +222,103 @@ export function registerPrivate(bot, env) {
     return showMenu(ctx, { ...user, reminders });
   }));
 
-  // any other text in private chat -> menu
+  // ---------- /prompt (works everywhere) ----------
+  bot.command('prompt', async (ctx) => {
+    if (!ctx.from) return;
+    const u = await db.getUser(env.DB, ctx.from.id);
+    const isPrivate = ctx.chat.type === 'private';
+    const lang = u?.lang || (isPrivate ? 'en' : 'de');
+    if (isPrivate) return sendPrompt(ctx.api, ctx.chat.id, lang);
+    try {
+      await sendPrompt(ctx.api, ctx.from.id, lang);
+      await ctx.reply(t(lang, 'prompt_dm_ok'));
+    } catch {
+      await ctx.reply(t(lang, 'prompt_dm_fail', { bot: ctx.me.username }));
+    }
+  });
+
+  bot.callbackQuery('prompt', guarded((ctx, user, lang) => sendPrompt(ctx.api, ctx.from.id, lang)));
+
+  // ---------- contact admin (support inbox) ----------
+  async function askSupport(ctx, user, lang) {
+    await db.setState(env.DB, 0, `support_${user.user_id}`, String(seats.nowSec()));
+    const kb = new InlineKeyboard().text(t(lang, 'b_cancel'), 'sup:cancel');
+    return show(ctx, t(lang, 'sup_ask'), kb);
+  }
+
+  bot.chatType('private').command('support', async (ctx) => {
+    const user = await gate(ctx);
+    if (user) return askSupport(ctx, user, user.lang);
+  });
+  bot.callbackQuery('sup', guarded(askSupport));
+  bot.callbackQuery('sup:cancel', guarded(async (ctx, user) => {
+    await db.delState(env.DB, 0, `support_${user.user_id}`);
+    return showMenu(ctx, user);
+  }));
+
+  async function deliverSupport(ctx, user, lang, text) {
+    await db.delState(env.DB, 0, `support_${user.user_id}`);
+    const recent = await db.countRecentSupport(env.DB, user.user_id, seats.nowSec() - 3600);
+    if (recent >= 5) return ctx.reply(t(lang, 'sup_limit'), { reply_markup: backKb(lang) });
+
+    const body = text.slice(0, 3500);
+    const id = await db.addSupportMessage(env.DB, user, body, seats.nowSec());
+    await ctx.reply(t(lang, 'sup_sent'), { reply_markup: backKb(lang) });
+
+    const who = `${user.first_name || ''} ${user.username ? '@' + user.username : ''}`.trim() || 'user';
+    const kb = new InlineKeyboard()
+      .text('💬 Reply', `a:rp:${id}`).text('✅ Done', `a:dn:${id}`);
+    for (const adminId of seats.adminIds(env)) {
+      try {
+        await bot.api.sendMessage(adminId,
+          `📩 New message #${id}\nFrom: ${who} (ID ${user.user_id}, ${lang})\n\n${body}`, { reply_markup: kb });
+      } catch (e) { console.error('support notify failed', e); }
+    }
+  }
+
+  // text in private chat: admin reply -> support message -> menu
   bot.chatType('private').on('message:text', async (ctx) => {
-    const user = await getUser(ctx);
-    if (!user.lang) return showLang(ctx);
-    if (!user.rules_ok) return showRules(ctx, user, true);
+    const text = ctx.message.text;
+
+    if (isAdmin(ctx.from.id) && !text.startsWith('/')) {
+      const st = await db.getState(env.DB, 0, `reply_${ctx.from.id}`);
+      if (st) {
+        const [msgId, ts] = st.split(':').map(Number);
+        await db.delState(env.DB, 0, `reply_${ctx.from.id}`);
+        if (seats.nowSec() - ts < REPLY_WINDOW) {
+          const msg = await db.getSupportMessage(env.DB, msgId);
+          if (!msg) return ctx.reply('Message not found.');
+          const lang = await db.getLang(env.DB, msg.user_id);
+          const kb = new InlineKeyboard().text(t(lang, 'b_reply'), 'sup');
+          try {
+            await bot.api.sendMessage(msg.user_id, t(lang, 'sup_reply', { text: text.slice(0, 3500) }), { reply_markup: kb });
+            await db.setSupportStatus(env.DB, msgId, 'answered');
+            return ctx.reply(`✅ Reply sent to ${msg.first_name || msg.user_id}.`,
+              { reply_markup: new InlineKeyboard().text('📥 Inbox', 'a:inb') });
+          } catch {
+            return ctx.reply('❌ Could not deliver (the user blocked the bot).');
+          }
+        }
+      }
+    }
+
+    const user = await gate(ctx);
+    if (!user) return;
+
+    if (!text.startsWith('/')) {
+      const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
+      if (since && seats.nowSec() - since < SUPPORT_WINDOW) {
+        return deliverSupport(ctx, user, user.lang, text);
+      }
+    }
     return showMenu(ctx, user);
   });
 
   // ======================= ADMIN PANEL (English) =======================
-  function showAdminMenu(ctx) {
+  async function showAdminMenu(ctx) {
+    const open = await db.countOpenSupport(env.DB);
     const kb = new InlineKeyboard()
+      .text(`📥 Inbox (${open})`, 'a:inb').row()
       .text('📊 Summary', 'a:sum').text('👥 Groups', 'a:grp').row()
       .text('✏️ Character limit', 'a:lim').text('🟡 Excuse member', 'a:exc').row()
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
@@ -232,6 +335,42 @@ export function registerPrivate(bot, env) {
     const [, act, a, b, c] = ctx.callbackQuery.data.split(':');
 
     if (act === 'menu') return showAdminMenu(ctx);
+
+    // ---- support inbox ----
+    if (act === 'inb') {
+      const rows = await db.listOpenSupport(env.DB, 8);
+      const kb = new InlineKeyboard();
+      for (const r of rows) {
+        const who = r.first_name || r.username || r.user_id;
+        kb.text(`#${r.id} ${who}: ${r.text.replace(/\s+/g, ' ').slice(0, 24)}`, `a:in:${r.id}`).row();
+      }
+      kb.text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, rows.length ? `📥 Open messages (${await db.countOpenSupport(env.DB)})` : '📥 Inbox is empty 🎉', kb);
+    }
+
+    if (act === 'in' || act === 'rp' || act === 'dn') {
+      const msg = await db.getSupportMessage(env.DB, Number(a));
+      if (!msg) return show(ctx, 'Message not found.', aBack());
+      if (act === 'dn') {
+        await db.setSupportStatus(env.DB, msg.id, 'done');
+        return show(ctx, `✅ #${msg.id} marked as done.`, new InlineKeyboard().text('📥 Inbox', 'a:inb'));
+      }
+      if (act === 'rp') {
+        await db.setState(env.DB, 0, `reply_${ctx.from.id}`, `${msg.id}:${seats.nowSec()}`);
+        const kb = new InlineKeyboard().text('✖️ Cancel', 'a:rc');
+        return ctx.reply(`✏️ Write your reply to ${msg.first_name || msg.user_id} (#${msg.id}) now:`, { reply_markup: kb });
+      }
+      const who = `${msg.first_name || ''} ${msg.username ? '@' + msg.username : ''}`.trim() || msg.user_id;
+      const kb = new InlineKeyboard()
+        .text('💬 Reply', `a:rp:${msg.id}`).text('✅ Done', `a:dn:${msg.id}`).row()
+        .text('⬅️ Inbox', 'a:inb');
+      return show(ctx, `📩 #${msg.id} · ${who} (ID ${msg.user_id}) · ${msg.status}\n\n${msg.text}`, kb);
+    }
+
+    if (act === 'rc') {
+      await db.delState(env.DB, 0, `reply_${ctx.from.id}`);
+      return show(ctx, 'Cancelled.', new InlineKeyboard().text('📥 Inbox', 'a:inb'));
+    }
 
     if (act === 'sum') return show(ctx, await seats.buildSummary(bot, env), aBack());
 

@@ -65,6 +65,17 @@ Members post a daily `#bericht` report, the bot tracks who reported, and it mana
 - First `/start`: choose language (**پارسی / English / Deutsch**) → read the rules in that language → press the **accept** button → main menu.
 - Menu buttons: choose/change level · queue position · my streak · leaderboard · reminders on/off · language · rules · help.
 
+### Learning workflow and AI prompt
+- The rules explain that reports **don't need to be perfect**: write it yourself, check and correct it with an AI, post the corrected version.
+- `/prompt` (private chat, or in a group where the bot DMs it) sends a ready-made, copyable prompt for the AI (*German Conversation Maker*: translation, error check, natural alternatives, final version).
+- The prompt text lives in `src/i18n.js` (`AI_PROMPT`) and can be edited freely.
+
+### Contact admin (support inbox)
+- Users press **💬 Contact admin** (or `/support`) and write one text message.
+- Admins receive it instantly with **Reply** and **Done** buttons, and it is stored in the **📥 Inbox** of the admin panel.
+- Replies are typed in the private chat with the bot and delivered to the user in their language, with a button to answer back.
+- Limit: 5 messages per user per hour. Text only.
+
 ### Motivation
 - **Streaks**: consecutive reported days (excused days keep the streak alive without adding to it).
 - **Leaderboard**: top 10 of your group, ranked by streak, then last 7 days.
@@ -103,6 +114,8 @@ Everything else is done with buttons in the private chat.
 |---|---|---|
 | `/start` | private | Open the menu (language, rules, level) |
 | `/help` | anywhere | Help (general + admin sections) |
+| `/prompt` | anywhere | AI prompt for correcting your report |
+| `/support` | private | Message the admin |
 | `/status` | group | 7-day status grid |
 | `/flag` | group, as a reply | Flag a report (3 flags invalidate it) |
 
@@ -123,6 +136,7 @@ Open with `/panel` or the 🛠 button in the menu.
 
 | Button | Function |
 |---|---|
+| 📥 Inbox | Read, reply to and close support messages |
 | 📊 Summary | Seats, pending links, queues, 24 h counters (also sent daily at 00:00) |
 | 👥 Groups | List registered groups |
 | ✏️ Character limit | Minimum report length per group (±50/±100) |
@@ -197,6 +211,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 | Min. report length | admin panel | 300 |
 | Missed-day limit | admin panel | 5 / month |
 | Rules text | `src/i18n.js` → `rules` | draft |
+| AI prompt | `src/i18n.js` → `AI_PROMPT` | German Conversation Maker |
 | Report retention | `RETENTION_DAYS` in `src/index.js` | 120 days |
 
 ---
@@ -238,12 +253,19 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 | `users` | Language, rules accepted, level, last level change, reminders |
 | `queue` | Waiting list per level |
 | `invites` | Personal links and their status |
-| `bot_state` | Small values (last warning message, missed-day limit, cooldowns) |
+| `bot_state` | Small values (last warning message, missed-day limit, cooldowns, support/reply sessions) |
+| `support_messages` | Support inbox |
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
 
 ---
 
 ## Changelog
+
+### v6
+- Support inbox: users contact the admin through the bot; admins read and reply in the panel
+- New rules: reports don't have to be perfect – write, correct with AI, post the corrected version
+- `/prompt` sends a ready-made AI prompt (works in private chat and groups)
+- Open support messages shown in the daily admin summary
 
 ### v5 (performance)
 - Bot info is cached, so Telegram's `getMe` is no longer called on every update
