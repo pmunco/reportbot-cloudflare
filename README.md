@@ -214,7 +214,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 ## Project structure
 
 ```
-├── wrangler.toml        Worker, D1 binding, cron triggers
+├── wrangler.toml        Worker, D1 binding, cron triggers, smart placement
 ├── schema.sql           All tables (CREATE IF NOT EXISTS)
 └── src/
     ├── index.js         Webhook, group handlers, join checks, language filter, cron entry
@@ -244,6 +244,12 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 ---
 
 ## Changelog
+
+### v5 (performance)
+- Bot info is cached, so Telegram's `getMe` is no longer called on every update
+- Group and member registration: one batched DB write, once per warm instance (was two writes per message)
+- Independent DB/Telegram calls now run in parallel (report checks, seat counting, language filter)
+- Smart Placement enabled: the Worker runs close to the D1 database
 
 ### v4
 - 1-week cooldown on seat requests after a missed-day kick
