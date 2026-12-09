@@ -1,0 +1,15 @@
+name = "reportbot"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "reportbot"
+database_id = "4404bbb7-61fa-4070-ab8b-14c2b07038ff"
+
+[triggers]
+crons = ["30 20 * * *"]  # 20:30 UTC = 00:00 Tehran (UTC+3:30, no DST)
+
+[vars]
+# Non-secret environment variables can go here

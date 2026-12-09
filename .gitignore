@@ -1,0 +1,19 @@
+node_modules
+.wrangler
+.dev.vars
+dist
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment files
+.env
+.env.local
