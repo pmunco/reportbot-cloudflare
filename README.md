@@ -1,95 +1,283 @@
-# Telegram Report Bot - Cloudflare Workers
+# ReportBot
 
-Rewritten from Python (aiogram) to Node.js for Cloudflare Workers deployment.
+A Telegram bot for German-learning groups, running on **Cloudflare Workers** with a **D1** database.
+Members post a daily `#bericht` report, the bot tracks who reported, and it manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
 
-## Setup
+> Built with [grammY](https://grammy.dev), [Luxon](https://moment.github.io/luxon/) and Cloudflare D1. No server needed.
 
-### 1. Install dependencies
-```bash
-npm install
-```
+---
 
-### 2. Install Wrangler CLI globally (if not installed)
-```bash
-npm install -g wrangler
-```
+## Table of contents
 
-### 3. Login to Cloudflare
-```bash
-wrangler login
-```
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Commands](#commands)
+- [Admin panel](#admin-panel)
+- [Setup](#setup)
+- [Configuration](#configuration)
+- [Scheduled jobs](#scheduled-jobs)
+- [Project structure](#project-structure)
+- [Database](#database)
+- [Changelog](#changelog)
+- [Limitations](#limitations)
 
-### 4. Create D1 database
-```bash
-wrangler d1 create reportbot
-```
-
-Copy the `database_id` from output and paste it into `wrangler.toml` replacing `placeholder`.
-
-### 5. Initialize database schema
-```bash
-wrangler d1 execute reportbot --file=schema.sql
-```
-
-### 6. Set secrets
-```bash
-wrangler secret put BOT_TOKEN
-wrangler secret put ADMIN_ID
-```
-
-Paste your bot token and admin ID when prompted.
-
-### 7. Deploy
-```bash
-npm run deploy
-```
-
-### 8. Set webhook
-After deployment, Cloudflare gives you a URL like `https://reportbot.your-subdomain.workers.dev`
-
-Set the webhook:
-```bash
-curl -X POST https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook \
-  -H "Content-Type: application/json" \
-  -d '{"url": "https://reportbot.your-subdomain.workers.dev"}'
-```
-
-## Local Development
-
-```bash
-npm run dev
-```
-
-This starts a local server. To test locally, you need to set up a tunnel (ngrok, cloudflared) and set webhook to the tunnel URL.
+---
 
 ## Features
 
-- `/ping` - health check
-- `/flag` - flag a report (reply to message)
-- `/invalidate` - admin invalidates a report (reply to message)
-- `/status` - 7-day status grid
-- Automatic report detection with `#bericht` tag (300+ chars)
-- Copy detection (30-day window)
-- ⭐ badge for members joined 30+ days ago
-- Daily report at 00:00 Tehran time (via cron trigger)
-- Multi-group support
+### Daily reports
+- A message with the tag `#bericht` and at least **300 characters** counts as the day's report (limit adjustable per group).
+- The bot replies to every report attempt:
+  - ✅ registered
+  - ⚠️ too short (shows the minimum and your length)
+  - ❌ copy of an earlier report
+  - ℹ️ already reported today
+- Copy detection compares reports from the last 30 days.
+- Days follow **Tehran time** (UTC+3:30, no DST).
+- At **00:00 Tehran** the bot posts a 7-day status grid (🟢 report · 🟡 excused · 🔴 missed).
+- `/flag` on a report: 3 flags from different members invalidate it. Admins can `/invalidate` directly.
 
-## Cron Trigger
+### Level groups, queue and invite links
+- Three levels: **A2**, **B1**, **B2 / C1**. Several groups per level are possible.
+- Each group holds **10 students** (admins and the bot don't count).
+- Users pick their level in a private chat with the bot:
+  - free seat → they get a **personal invite link**
+  - group full → they join that level's **queue** (first come, first served)
+- Every link is **single-use** and **expires after 1 hour**. Expired or unused seats go to the next person in the queue.
+- Anyone who joins **without their own link is kicked** (ban + unban, so they can come back with a valid link). Links used by someone else don't work either.
+- **Level change** is allowed **once per week**; the old seat is freed for the queue.
 
-The bot runs scheduled tasks daily at 00:00 (UTC midnight by default in Cloudflare). To run at Tehran midnight:
-- Cron runs at UTC 00:00 (which is Tehran 03:30)
-- Adjust cron to `30 20 * * *` in `wrangler.toml` for Tehran 00:00
+### Exclusive groups
+`/addgroup exclusive` registers a private group:
+- no queue, no seat limit, joiners are never kicked, no missed-day kicks;
+- you add people yourself;
+- reports, `/status`, daily grid, reminders, streaks and the language rule still work normally.
 
-Actually, the code uses Tehran timezone internally so it posts yesterday's report correctly regardless of when cron fires. The current setting `0 0 * * *` fires at midnight UTC, which is 3:30 AM Tehran time, but it will post the previous day's report correctly.
+### Missed days
+- Counts days **without a report and without an excuse** in the current month.
+- Default limit: **5 days per month** (configurable per group, `0` = off).
+- Warning DMs at limit−2 and limit−1 (only on a day with a new miss).
+- At the limit the member is **removed** and notified; the seat goes to the queue.
+- **1-week cooldown** before they can request a seat again.
+- Admins, exclusive groups and a member's join day are exempt. The counter resets every month.
+
+### Private chat (all buttons)
+- First `/start`: choose language (**پارسی / English / Deutsch**) → read the rules in that language → press the **accept** button → main menu.
+- Menu buttons: choose/change level · queue position · my streak · leaderboard · reminders on/off · language · rules · help.
+
+### Motivation
+- **Streaks**: consecutive reported days (excused days keep the streak alive without adding to it).
+- **Leaderboard**: top 10 of your group, ranked by streak, then last 7 days.
+- **Reminders** at 20:00 Tehran for members without a report or excuse (can be switched off per user).
+
+### Moderation
+- **Persian/Arabic filter**: messages in those scripts are deleted. The bot replies `Persisch ist nicht erlaubt` with the user's mention and numeric ID, and deletes its own previous warning each time.
+- **Join/leave service messages** are deleted automatically.
+
+---
+
+## How it works
+
+```
+User ──/start──▶ Bot (private)
+                  │ language → rules → accept → pick level
+                  ▼
+        free seat?  ── yes ──▶ personal link (1 h, single-use) ──▶ joins group
+             │ no
+             ▼
+          queue (FIFO) ◀── seat freed (leave / kick / expired link)
+```
+
+- Telegram sends updates to the Worker via webhook.
+- A cron job every 10 minutes expires old links and fills freed seats.
+- Seats in use = members − admins; pending links also count, so a group never exceeds its cap.
+
+---
+
+## Commands
+
+Everything else is done with buttons in the private chat.
+
+### General
+| Command | Where | Description |
+|---|---|---|
+| `/start` | private | Open the menu (language, rules, level) |
+| `/help` | anywhere | Help (general + admin sections) |
+| `/status` | group | 7-day status grid |
+| `/flag` | group, as a reply | Flag a report (3 flags invalidate it) |
+
+### Admin only
+| Command | Where | Description |
+|---|---|---|
+| `/panel` | private | Open the admin panel |
+| `/addgroup` | group | Register the group as a level group (button choice) |
+| `/addgroup exclusive` | group | Register as an exclusive group |
+| `/removegroup` | group | Unregister the group |
+| `/invalidate` | group, as a reply | Invalidate a report |
+
+---
+
+## Admin panel
+
+Open with `/panel` or the 🛠 button in the menu.
+
+| Button | Function |
+|---|---|
+| 📊 Summary | Seats, pending links, queues, 24 h counters (also sent daily at 00:00) |
+| 👥 Groups | List registered groups |
+| ✏️ Character limit | Minimum report length per group (±50/±100) |
+| 🟡 Excuse member | Excuse a member for today or yesterday |
+| ⚠️ Missed-day limit | Days per month before removal (0 = off) |
+| 🔁 Refresh queues | Expire links and refill seats now |
+
+Admins are the IDs in `ADMIN_ID` (comma-separated) plus chat admins for in-group commands.
+
+---
+
+## Setup
+
+**Requirements:** Node.js 18+, a Cloudflare account, a bot token from [@BotFather](https://t.me/BotFather).
+
+```bash
+# 1. install
+npm install
+
+# 2. create the database and put its id into wrangler.toml
+npx wrangler d1 create reportbot
+
+# 3. create the tables (safe to re-run)
+npx wrangler d1 execute reportbot --remote --file=schema.sql
+
+# 4. secrets
+npx wrangler secret put BOT_TOKEN
+npx wrangler secret put ADMIN_ID        # e.g. 123456789 or 123456789,987654321
+
+# 5. deploy
+npx wrangler deploy
+```
+
+**Set the webhook** (one line; replace token and URL):
+
+```bash
+curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Type: application/json" -d "{\"url\":\"https://<your-worker>.workers.dev\",\"allowed_updates\":[\"message\",\"chat_member\",\"callback_query\"]}"
+```
+
+> `chat_member` and `callback_query` are required for join checks and buttons.
+
+**BotFather settings**
+- Disable group privacy (`/setprivacy` → Disable) so the bot sees reports.
+- Optional `/setcommands`:
+  ```
+  start - Open menu
+  help - Help
+  status - Status grid
+  panel - Admin panel
+  addgroup - Register group
+  removegroup - Unregister group
+  flag - Flag a report
+  ```
+
+**Per group**
+1. Add the bot as **admin** with *Invite users*, *Ban users* and *Delete messages* (exclusive groups only need *Delete messages*).
+2. Send `/addgroup` in the group and choose the level (or `/addgroup exclusive`).
+
+**Local development:** create `.dev.vars` with `BOT_TOKEN=...` and `ADMIN_ID=...` (never commit it).
+
+---
+
+## Configuration
+
+| Item | Where | Default |
+|---|---|---|
+| Bot token | secret `BOT_TOKEN` | – |
+| Admin IDs | secret `ADMIN_ID` | – |
+| Group capacity | `level_groups.capacity` | 10 |
+| Invite link lifetime | `LINK_TTL` in `src/seats.js` | 1 hour |
+| Level change cooldown | `WEEK` in `src/seats.js` | 7 days |
+| Min. report length | admin panel | 300 |
+| Missed-day limit | admin panel | 5 / month |
+| Rules text | `src/i18n.js` → `rules` | draft |
+| Report retention | `RETENTION_DAYS` in `src/index.js` | 120 days |
+
+---
+
+## Scheduled jobs
+
+| Cron (UTC) | Tehran time | Job |
+|---|---|---|
+| `30 20 * * *` | 00:00 | Post status grids, enforce missed days, clean old data, send admin summary |
+| `*/10 * * * *` | every 10 min | Expire links, hand freed seats to the queue |
+| `30 16 * * *` | 20:00 | Send reminders |
+
+---
+
+## Project structure
+
+```
+├── wrangler.toml        Worker, D1 binding, cron triggers
+├── schema.sql           All tables (CREATE IF NOT EXISTS)
+└── src/
+    ├── index.js         Webhook, group handlers, join checks, language filter, cron entry
+    ├── private.js       Private-chat menus, onboarding, admin panel
+    ├── seats.js         Seats, queue, invite links, reminders, missed days, summary
+    ├── db.js            D1 queries
+    ├── logic.js         Dates, report rules, grid, streaks, leaderboard
+    └── i18n.js          fa / en / de texts, rules, help
+```
+
+---
 
 ## Database
 
-Uses Cloudflare D1 (SQLite). Schema in `schema.sql`.
+| Table | Purpose |
+|---|---|
+| `groups`, `members` | Known chats and their members |
+| `reports`, `flags`, `excuses` | Daily reports, flags, excused days |
+| `settings` | Per-group minimum report length |
+| `level_groups` | Level groups (`EXCL` = exclusive) |
+| `users` | Language, rules accepted, level, last level change, reminders |
+| `queue` | Waiting list per level |
+| `invites` | Personal links and their status |
+| `bot_state` | Small values (last warning message, missed-day limit, cooldowns) |
+| `events` | Joins, leaves, kicks, links (for the admin summary) |
 
-Tables:
-- `groups` - registered chats
-- `members` - chat members with join dates
-- `reports` - daily reports with copy detection
-- `flags` - report flags
-- `excuses` - excused dates
-- `settings` - per-chat settings
+---
+
+## Changelog
+
+### v4
+- 1-week cooldown on seat requests after a missed-day kick
+
+### v3
+- Missed-day warnings and automatic removal (per-group limit, monthly reset)
+- `/addgroup exclusive` for private groups with manual membership
+
+### v2
+- Level groups (A2, B1, B2/C1) with 10-student cap
+- Queue, single-use 1-hour invite links, kick for uninvited joiners
+- Private-chat onboarding with language choice and rules acceptance
+- Button-based menus; weekly level change
+- Admin panel (summary, excuses, character limit) and daily admin summary
+- Streaks, leaderboard, 20:00 reminders
+- Persian/Arabic filter with user ID and warning cleanup
+- Auto-delete of join/leave messages; `/help` split into general and admin
+
+### v1.1 (fixes)
+- Daily report now at 00:00 Tehran (cron `30 20 * * *`)
+- Reports were never saved (wrong hash call) – fixed
+- `#Bericht` tag matching fixed
+- Members are now registered on their first message
+- The bot replies to every report attempt
+
+### v1
+- `#bericht` reports, 7-day status grid, excuses, flags and invalidation
+
+---
+
+## Limitations
+
+- Users must press **Start** in the private chat before the bot can message them.
+- Existing group members are not kicked when a group is registered; only new joins are checked.
+- The language filter checks text messages (not captions or edited messages).
+- Admin panel and admin help are in English only.
+- Cloudflare's free plan allows 50 outgoing requests per invocation, which is enough for groups of this size.

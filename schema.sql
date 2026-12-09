@@ -41,15 +41,59 @@ CREATE TABLE IF NOT EXISTS settings (
     char_limit INTEGER DEFAULT 300
 );
 
-CREATE TABLE IF NOT EXISTS logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp TEXT NOT NULL,
+CREATE INDEX IF NOT EXISTS idx_reports_lookup ON reports(chat_id, user_id, date);
+CREATE INDEX IF NOT EXISTS idx_reports_hash ON reports(chat_id, text_hash, date);
+
+-- ===== v2: level groups, queue, invites, users =====
+CREATE TABLE IF NOT EXISTS level_groups (
+    chat_id INTEGER PRIMARY KEY,
     level TEXT NOT NULL,
-    message TEXT NOT NULL,
+    capacity INTEGER NOT NULL DEFAULT 10,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    first_name TEXT,
+    lang TEXT,
+    rules_ok INTEGER NOT NULL DEFAULT 0,
+    level TEXT,
+    last_level_change INTEGER NOT NULL DEFAULT 0,
+    reminders INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS queue (
+    user_id INTEGER PRIMARY KEY,
+    level TEXT NOT NULL,
+    joined_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invites (
+    link TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+);
+
+CREATE TABLE IF NOT EXISTS bot_state (
+    chat_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY (chat_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    type TEXT NOT NULL,
     chat_id INTEGER,
     user_id INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS idx_reports_lookup ON reports(chat_id, user_id, date);
-CREATE INDEX IF NOT EXISTS idx_reports_hash ON reports(chat_id, text_hash, date);
-CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs(timestamp);
+CREATE INDEX IF NOT EXISTS idx_invites_user ON invites(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_invites_chat ON invites(chat_id, status);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);

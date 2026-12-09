@@ -99,3 +99,218 @@ export async function deleteOldReports(db, before) {
     'DELETE FROM reports WHERE date < ?'
   ).bind(before).run();
 }
+
+// ===================== v2 additions =====================
+
+export async function addExcuse(db, chatId, userId, date) {
+  await db.prepare(
+    'INSERT OR IGNORE INTO excuses (chat_id, user_id, date) VALUES (?, ?, ?)'
+  ).bind(chatId, userId, date).run();
+}
+
+export async function removeMember(db, chatId, userId) {
+  await db.prepare('DELETE FROM members WHERE chat_id = ? AND user_id = ?').bind(chatId, userId).run();
+}
+
+export async function countMembers(db, chatId) {
+  const r = await db.prepare('SELECT COUNT(*) c FROM members WHERE chat_id = ?').bind(chatId).first();
+  return r?.c || 0;
+}
+
+export async function getMembersPage(db, chatId, limit, offset) {
+  const r = await db.prepare(
+    'SELECT user_id, username FROM members WHERE chat_id = ? ORDER BY username COLLATE NOCASE LIMIT ? OFFSET ?'
+  ).bind(chatId, limit, offset).all();
+  return r.results || [];
+}
+
+// ---- settings ----
+export async function getSettings(db, chatId) {
+  const r = await db.prepare('SELECT char_limit FROM settings WHERE chat_id = ?').bind(chatId).first();
+  return r?.char_limit || 300;
+}
+
+export async function setCharLimit(db, chatId, limit) {
+  await db.prepare(
+    `INSERT INTO settings (chat_id, char_limit) VALUES (?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET char_limit = excluded.char_limit`
+  ).bind(chatId, limit).run();
+}
+
+// ---- users (private chat) ----
+export async function upsertUser(db, id, username, firstName) {
+  await db.prepare(
+    `INSERT INTO users (user_id, username, first_name, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name`
+  ).bind(id, username, firstName, new Date().toISOString()).run();
+}
+
+export async function getUser(db, id) {
+  return await db.prepare('SELECT * FROM users WHERE user_id = ?').bind(id).first();
+}
+
+export async function getLang(db, id) {
+  const u = await getUser(db, id);
+  return u?.lang || 'en';
+}
+
+const USER_COLS = new Set(['lang', 'rules_ok', 'level', 'last_level_change', 'reminders']);
+export async function updateUser(db, id, fields) {
+  const keys = Object.keys(fields).filter((k) => USER_COLS.has(k));
+  if (!keys.length) return;
+  await db.prepare(
+    `UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE user_id = ?`
+  ).bind(...keys.map((k) => fields[k]), id).run();
+}
+
+export async function getUsersByIds(db, ids) {
+  if (!ids.length) return [];
+  const ph = ids.map(() => '?').join(',');
+  const r = await db.prepare(`SELECT * FROM users WHERE user_id IN (${ph})`).bind(...ids).all();
+  return r.results || [];
+}
+
+// ---- level groups ----
+export async function addLevelGroup(db, chatId, level) {
+  await db.prepare(
+    `INSERT INTO level_groups (chat_id, level, capacity, created_at) VALUES (?, ?, 10, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET level = excluded.level`
+  ).bind(chatId, level, new Date().toISOString()).run();
+}
+
+export async function getLevelGroup(db, chatId) {
+  return await db.prepare('SELECT * FROM level_groups WHERE chat_id = ?').bind(chatId).first();
+}
+
+export async function getLevelGroups(db, level) {
+  const r = await db.prepare(
+    'SELECT * FROM level_groups WHERE level = ? ORDER BY created_at, chat_id'
+  ).bind(level).all();
+  return r.results || [];
+}
+
+export async function getAllLevelGroups(db) {
+  const r = await db.prepare(
+    `SELECT lg.*, g.title FROM level_groups lg
+     LEFT JOIN groups g ON g.chat_id = lg.chat_id
+     ORDER BY lg.level, lg.created_at`
+  ).all();
+  return r.results || [];
+}
+
+export async function removeLevelGroup(db, chatId) {
+  await db.prepare('DELETE FROM level_groups WHERE chat_id = ?').bind(chatId).run();
+}
+
+export async function getUserGroups(db, userId) {
+  const r = await db.prepare(
+    `SELECT lg.* FROM members m JOIN level_groups lg ON lg.chat_id = m.chat_id WHERE m.user_id = ?
+     ORDER BY (lg.level = 'EXCL'), lg.created_at`
+  ).bind(userId).all();
+  return r.results || [];
+}
+
+// ---- queue ----
+export async function enqueue(db, userId, level, ts) {
+  await db.prepare('INSERT OR IGNORE INTO queue (user_id, level, joined_at) VALUES (?, ?, ?)')
+    .bind(userId, level, ts).run();
+}
+
+export async function getQueueRow(db, userId) {
+  return await db.prepare('SELECT * FROM queue WHERE user_id = ?').bind(userId).first();
+}
+
+export async function queuePosition(db, userId) {
+  const r = await db.prepare(
+    `SELECT COUNT(*) c FROM queue
+     WHERE level = (SELECT level FROM queue WHERE user_id = ?)
+       AND rowid <= (SELECT rowid FROM queue WHERE user_id = ?)`
+  ).bind(userId, userId).first();
+  return r?.c || 0;
+}
+
+export async function peekQueue(db, level) {
+  return await db.prepare('SELECT * FROM queue WHERE level = ? ORDER BY rowid LIMIT 1').bind(level).first();
+}
+
+export async function removeFromQueue(db, userId) {
+  await db.prepare('DELETE FROM queue WHERE user_id = ?').bind(userId).run();
+}
+
+export async function queueLength(db, level) {
+  const r = await db.prepare('SELECT COUNT(*) c FROM queue WHERE level = ?').bind(level).first();
+  return r?.c || 0;
+}
+
+// ---- invites ----
+export async function addInvite(db, link, userId, chatId, level, expiresAt) {
+  await db.prepare(
+    'INSERT INTO invites (link, user_id, chat_id, level, expires_at, status) VALUES (?, ?, ?, ?, ?, \'active\')'
+  ).bind(link, userId, chatId, level, expiresAt).run();
+}
+
+export async function getInvite(db, link) {
+  return await db.prepare('SELECT * FROM invites WHERE link = ?').bind(link).first();
+}
+
+export async function getActiveInvitesForUser(db, userId) {
+  const r = await db.prepare(
+    'SELECT * FROM invites WHERE user_id = ? AND status = \'active\''
+  ).bind(userId).all();
+  return r.results || [];
+}
+
+export async function countActiveInvites(db, chatId) {
+  const r = await db.prepare(
+    'SELECT COUNT(*) c FROM invites WHERE chat_id = ? AND status = \'active\''
+  ).bind(chatId).first();
+  return r?.c || 0;
+}
+
+export async function setInviteStatus(db, link, status) {
+  await db.prepare('UPDATE invites SET status = ? WHERE link = ?').bind(status, link).run();
+}
+
+export async function getExpiredActiveInvites(db, now) {
+  const r = await db.prepare(
+    'SELECT * FROM invites WHERE status = \'active\' AND expires_at < ?'
+  ).bind(now).all();
+  return r.results || [];
+}
+
+// ---- state / events ----
+export async function getState(db, chatId, key) {
+  const r = await db.prepare('SELECT value FROM bot_state WHERE chat_id = ? AND key = ?').bind(chatId, key).first();
+  return r?.value ?? null;
+}
+
+export async function setState(db, chatId, key, value) {
+  await db.prepare(
+    `INSERT INTO bot_state (chat_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT(chat_id, key) DO UPDATE SET value = excluded.value`
+  ).bind(chatId, key, value).run();
+}
+
+export async function logEvent(db, type, chatId, userId) {
+  await db.prepare('INSERT INTO events (ts, type, chat_id, user_id) VALUES (?, ?, ?, ?)')
+    .bind(Math.floor(Date.now() / 1000), type, chatId ?? null, userId ?? null).run();
+}
+
+export async function countEventsSince(db, ts) {
+  const r = await db.prepare('SELECT type, COUNT(*) c FROM events WHERE ts >= ? GROUP BY type').bind(ts).all();
+  const out = {};
+  for (const row of r.results || []) out[row.type] = row.c;
+  return out;
+}
+
+export async function deleteOldEvents(db, before) {
+  await db.prepare('DELETE FROM events WHERE ts < ?').bind(before).run();
+}
+
+export async function countReportsOnDate(db, date) {
+  const r = await db.prepare(
+    `SELECT COUNT(*) c FROM reports WHERE date = ? AND valid = 1
+     AND chat_id IN (SELECT chat_id FROM level_groups)`
+  ).bind(date).first();
+  return r?.c || 0;
+}

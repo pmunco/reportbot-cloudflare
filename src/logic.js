@@ -23,10 +23,10 @@ export function todayTehran() {
  * @param {string|null} text - message text
  * @returns {string} - classification result
  */
-export function classifyMessage(text) {
+export function classifyMessage(text, limit = 300) {
   if (!text) return 'ignore';
   if (!TAG_PATTERN.test(text)) return 'ignore';
-  if (text.length < 300) return 'short';
+  if (text.length < limit) return 'short';
   return 'report';
 }
 
@@ -143,4 +143,64 @@ export function formatReport(rows, today) {
   text += '\n🟢 Report | 🟡 Excused | 🔴 Missed';
   
   return text;
+}
+
+
+/**
+ * Current streak: consecutive days with a report, counting back from today
+ * (or from yesterday if today isn't reported yet). Excused days keep the
+ * streak alive but don't add to it.
+ */
+export function currentStreak(reportDates, excuseDates, today) {
+  const reports = new Set(reportDates);
+  const excuses = new Set(excuseDates);
+  let d = DateTime.fromISO(today);
+  const t0 = d.toISODate();
+  if (!reports.has(t0) && !excuses.has(t0)) d = d.minus({ days: 1 });
+  let streak = 0;
+  for (let i = 0; i < 400; i++) {
+    const k = d.toISODate();
+    if (reports.has(k)) streak++;
+    else if (!excuses.has(k)) break;
+    d = d.minus({ days: 1 });
+  }
+  return streak;
+}
+
+export function weekScore(reportDates, today) {
+  const set = new Set(reportDates);
+  return lastDays(today).filter((d) => set.has(d)).length;
+}
+
+function groupDates(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    if (!map.has(r.user_id)) map.set(r.user_id, []);
+    map.get(r.user_id).push(r.date);
+  }
+  return map;
+}
+
+/**
+ * Returns [{user_id, username, streak, week}] sorted by streak, then week, then name.
+ */
+export function buildLeaderboard(members, reports, excuses, today) {
+  const rep = groupDates(reports);
+  const exc = groupDates(excuses);
+  const rows = members.map((m) => ({
+    user_id: m.user_id,
+    username: m.username,
+    streak: currentStreak(rep.get(m.user_id) || [], exc.get(m.user_id) || [], today),
+    week: weekScore(rep.get(m.user_id) || [], today),
+  }));
+  rows.sort((a, b) =>
+    b.streak - a.streak || b.week - a.week || String(a.username).localeCompare(String(b.username))
+  );
+  return rows;
+}
+
+export function streakFor(userId, reports, excuses, today) {
+  const r = reports.filter((x) => x.user_id === userId).map((x) => x.date);
+  const e = excuses.filter((x) => x.user_id === userId).map((x) => x.date);
+  return { streak: currentStreak(r, e, today), week: weekScore(r, today) };
 }

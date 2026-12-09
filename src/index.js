@@ -1,248 +1,293 @@
-import { Bot, webhookCallback } from 'grammy';
+import { Bot, InlineKeyboard, webhookCallback } from 'grammy';
 import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
+import * as seats from './seats.js';
+import { registerPrivate } from './private.js';
+import { helpText } from './i18n.js';
 
-/**
- * Helper to check if chat is a group
- */
-function isGroup(ctx) {
-  return ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
-}
+const RETENTION_DAYS = 120; // reports kept for streaks
 
-/**
- * Notify admin privately
- */
-async function notifyAdmin(bot, adminId, text) {
-  try {
-    await bot.api.sendMessage(adminId, text);
-  } catch (e) {
-    console.error('Failed to notify admin:', e);
-  }
-}
+const isGroup = (ctx) => ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/**
- * Build report text for a chat
- */
 async function buildReportText(database, chatId, today = null) {
   today = today || logic.todayTehran();
   const since = logic.lastDays(today)[0];
-  
   const members = await db.getActiveMembers(database, chatId);
   const reports = await db.getReportsSince(database, chatId, since);
   const excuses = await db.getExcusesSince(database, chatId, since);
-  
-  const rows = logic.buildGrid(members, reports, excuses, today);
-  return logic.formatReport(rows, today);
+  return logic.formatReport(logic.buildGrid(members, reports, excuses, today), today);
 }
 
-/**
- * Post daily report to all groups
- */
 async function postDailyReport(bot, database) {
-  const yesterday = DateTime.now()
-    .setZone(logic.TEHRAN)
-    .minus({ days: 1 })
-    .toISODate();
-  
-  const groups = await db.getGroups(database);
-  
-  for (const group of groups) {
+  const yesterday = DateTime.now().setZone(logic.TEHRAN).minus({ days: 1 }).toISODate();
+  for (const group of await db.getGroups(database)) {
     try {
-      const text = await buildReportText(database, group.chat_id, yesterday);
-      await bot.api.sendMessage(group.chat_id, text);
+      await bot.api.sendMessage(group.chat_id, await buildReportText(database, group.chat_id, yesterday));
     } catch (e) {
       console.error(`Report failed for chat ${group.chat_id}:`, e);
     }
   }
 }
 
-/**
- * Cleanup old reports (older than 30 days)
- */
-async function cleanupOldReports(database) {
-  const cutoff = DateTime.now()
-    .setZone(logic.TEHRAN)
-    .minus({ days: 30 })
-    .toISODate();
-  
+async function cleanup(database) {
+  const cutoff = DateTime.now().setZone(logic.TEHRAN).minus({ days: RETENTION_DAYS }).toISODate();
   await db.deleteOldReports(database, cutoff);
-  console.log(`Cleaned up reports before ${cutoff}`);
+  await db.deleteOldEvents(database, seats.nowSec() - 14 * 86400);
 }
 
-/**
- * Main worker export
- */
-export default {
-  async fetch(request, env, ctx) {
-    const bot = new Bot(env.BOT_TOKEN);
-    const adminId = parseInt(env.ADMIN_ID);
-    
-    // Ping command
-    bot.command('ping', async (ctx) => {
-      await ctx.reply('pong');
-    });
-    
-    // Flag command
-    bot.command('flag', async (ctx) => {
-      if (!isGroup(ctx)) return;
-      if (!ctx.message?.reply_to_message?.from) return;
-      
-      const chatId = ctx.chat.id;
-      const flaggerId = ctx.from.id;
-      const targetId = ctx.message.reply_to_message.from.id;
-      
-      if (flaggerId === targetId) {
-        await notifyAdmin(bot, adminId, `Self-flag blocked: ${flaggerId} in chat ${chatId}`);
-        return;
-      }
-      
-      const reportId = await db.findReportId(env.DB, chatId, targetId, logic.todayTehran());
-      if (!reportId) return;
-      
-      const { added, count } = await db.addFlag(env.DB, reportId, flaggerId);
-      if (!added) return;
-      
-      if (count >= 3) {
-        await db.invalidateReport(env.DB, reportId);
-        await notifyAdmin(bot, adminId, `${targetId} report INVALIDATED in chat ${chatId} (3 flags)`);
-      } else {
-        await notifyAdmin(bot, adminId, `${flaggerId} flagged ${targetId} in chat ${chatId}. Flags: ${count}/3`);
-      }
-    });
-    
-    // Invalidate command
-    bot.command('invalidate', async (ctx) => {
-      if (!isGroup(ctx)) return;
-      if (!ctx.message?.reply_to_message?.from) return;
-      
-      const chatId = ctx.chat.id;
-      
-      // Check admin status
-      const member = await ctx.getChatMember(ctx.from.id);
-      if (member.status !== 'administrator' && member.status !== 'creator') {
-        return;
-      }
-      
-      const targetId = ctx.message.reply_to_message.from.id;
-      const reportId = await db.findReportId(env.DB, chatId, targetId, logic.todayTehran());
-      if (!reportId) return;
-      
-      await db.invalidateReport(env.DB, reportId);
-      await notifyAdmin(bot, adminId, `${targetId} report invalidated by admin ${ctx.from.id} in chat ${chatId}`);
-    });
-    
-    // Status command
-    bot.command('status', async (ctx) => {
-      if (!isGroup(ctx)) return;
-      
-      await db.registerGroup(env.DB, ctx.chat.id, ctx.chat.title);
-      const text = await buildReportText(env.DB, ctx.chat.id);
-      await ctx.reply(text);
-    });
-    
-    // Chat member updates (joins)
-    bot.on('chat_member', async (ctx) => {
-      const oldStatus = ctx.chatMember.old_chat_member.status;
-      const newStatus = ctx.chatMember.new_chat_member.status;
-      
-      if ((oldStatus === 'left' || oldStatus === 'kicked') && newStatus === 'member') {
-        await db.registerGroup(env.DB, ctx.chat.id, ctx.chat.title);
-        const user = ctx.chatMember.new_chat_member.user;
-        await db.addMember(
-          env.DB,
-          ctx.chat.id,
-          user.id,
-          user.username || user.first_name,
-          logic.todayTehran()
-        );
-      }
-    });
-    
-    // All messages (report checking)
-    bot.on('message:text', async (ctx) => {
-      if (!ctx.from || !isGroup(ctx)) return;
-      
-      const chatId = ctx.chat.id;
-      
-      // Language rule: no Persian / Arabic script
-      if (logic.hasPersianArabic(ctx.message.text)) {
-        try {
-          await ctx.deleteMessage();
-        } catch (e) {
-          await notifyAdmin(bot, adminId,
-            `Could not delete Persian message in chat ${chatId}. Give the bot "Delete messages" permission.`);
-        }
-        await ctx.reply('Persisch ist nicht erlaubt');
-        return;
-      }
-      
-      await db.registerGroup(env.DB, chatId, ctx.chat.title);
-      await db.addMember(
-        env.DB,
-        chatId,
-        ctx.from.id,
-        ctx.from.username || ctx.from.first_name,
-        logic.todayTehran()
-      );
-      
-      const result = logic.classifyMessage(ctx.message.text);
-      console.log(chatId, ctx.from.id, result);
-      
-      if (result === 'ignore') return;
-      
-      const reply = (t) => ctx.reply(t, {
-        reply_parameters: { message_id: ctx.message.message_id }
-      });
-      
-      if (result === 'short') {
-        await reply('⚠️ Report too short. Minimum is 300 characters, yours has ' +
-          ctx.message.text.length + '.');
-        return;
-      }
-      
-      const since = DateTime.now()
-        .setZone(logic.TEHRAN)
-        .minus({ days: 30 })
-        .toISODate();
-      
-      const hash = logic.textHash(ctx.message.text);
-      
-      if (await db.isCopy(env.DB, chatId, hash, since)) {
-        await reply('❌ Rejected: this text matches a report already submitted.');
-        return;
-      }
-      
-      const saved = await db.saveReport(
-        env.DB,
-        chatId,
-        ctx.from.id,
-        logic.todayTehran(),
-        ctx.message.text,
-        hash,
-        new Date().toISOString()
-      );
-      
-      if (saved) {
-        await reply('✅ Report registered for ' + logic.todayTehran() + '.');
-      } else {
-        await reply('ℹ️ You already have a report for today.');
-      }
-    });
-    
-    bot.catch((err) => console.error('Bot error:', err.error ?? err));
+function createBot(env) {
+  const bot = new Bot(env.BOT_TOKEN, env.API_ROOT ? { client: { apiRoot: env.API_ROOT } } : undefined);
+  const notify = (text) => seats.notifyAdmins(bot, env, text);
 
-    // Handle webhook
+  // is this user allowed to run admin commands in this chat?
+  async function isChatAdmin(ctx) {
+    if (seats.isAdminId(env, ctx.from.id)) return true;
+    try {
+      const m = await ctx.api.getChatMember(ctx.chat.id, ctx.from.id);
+      return m.status === 'administrator' || m.status === 'creator';
+    } catch { return false; }
+  }
+
+  // ---------- private chat (menus, onboarding, admin panel) ----------
+  registerPrivate(bot, env);
+
+  // ---------- general commands ----------
+  bot.command('ping', (ctx) => ctx.reply('pong'));
+
+  bot.command('help', async (ctx) => {
+    const user = ctx.from ? await db.getUser(env.DB, ctx.from.id) : null;
+    await ctx.reply(helpText(user?.lang || 'de'));
+  });
+
+  bot.command('status', async (ctx) => {
+    if (!isGroup(ctx)) return;
+    await db.registerGroup(env.DB, ctx.chat.id, ctx.chat.title);
+    await ctx.reply(await buildReportText(env.DB, ctx.chat.id));
+  });
+
+  bot.command('flag', async (ctx) => {
+    if (!isGroup(ctx) || !ctx.message?.reply_to_message?.from) return;
+    const chatId = ctx.chat.id;
+    const flaggerId = ctx.from.id;
+    const targetId = ctx.message.reply_to_message.from.id;
+    if (flaggerId === targetId) {
+      await notify(`Self-flag blocked: ${flaggerId} in chat ${chatId}`);
+      return;
+    }
+    const reportId = await db.findReportId(env.DB, chatId, targetId, logic.todayTehran());
+    if (!reportId) return;
+    const { added, count } = await db.addFlag(env.DB, reportId, flaggerId);
+    if (!added) return;
+    if (count >= 3) {
+      await db.invalidateReport(env.DB, reportId);
+      await notify(`${targetId} report INVALIDATED in chat ${chatId} (3 flags)`);
+    } else {
+      await notify(`${flaggerId} flagged ${targetId} in chat ${chatId}. Flags: ${count}/3`);
+    }
+  });
+
+  bot.command('invalidate', async (ctx) => {
+    if (!isGroup(ctx) || !ctx.message?.reply_to_message?.from) return;
+    if (!(await isChatAdmin(ctx))) return;
+    const targetId = ctx.message.reply_to_message.from.id;
+    const reportId = await db.findReportId(env.DB, ctx.chat.id, targetId, logic.todayTehran());
+    if (!reportId) return;
+    await db.invalidateReport(env.DB, reportId);
+    await notify(`${targetId} report invalidated by admin ${ctx.from.id} in chat ${ctx.chat.id}`);
+  });
+
+  // ---------- register / unregister level groups ----------
+  bot.command('addgroup', async (ctx) => {
+    if (!isGroup(ctx)) return ctx.reply('Send /addgroup inside the group you want to register.');
+    if (!(await isChatAdmin(ctx))) return;
+    if (String(ctx.match || '').trim().toLowerCase() === 'exclusive') {
+      return registerGroupAs(ctx, seats.EXCL);
+    }
+    const kb = new InlineKeyboard();
+    for (const [k, label] of Object.entries(seats.LEVELS)) kb.text(label, `ag:${k}`);
+    kb.row().text('🔒 Exclusive (private)', `ag:${seats.EXCL}`);
+    await ctx.reply('Which level is this group?', { reply_markup: kb });
+  });
+
+  async function registerGroupAs(ctx, level) {
+    const chatId = ctx.chat.id;
+    const reply = (txt) => (ctx.callbackQuery ? ctx.editMessageText(txt) : ctx.reply(txt));
+    const exclusive = level === seats.EXCL;
+
+    const me = await ctx.api.getChatMember(chatId, ctx.me.id);
+    const missing = [];
+    if (me.status !== 'administrator') missing.push('be an admin');
+    else {
+      if (!exclusive && !me.can_invite_users) missing.push('"Invite users"');
+      if (!exclusive && !me.can_restrict_members) missing.push('"Ban users"');
+      if (!me.can_delete_messages) missing.push('"Delete messages"');
+    }
+    if (missing.length) {
+      return reply(`⚠️ I need to ${missing.join(', ')}. Fix my admin rights, then send /addgroup again.`);
+    }
+
+    await db.registerGroup(env.DB, chatId, ctx.chat.title);
+    await db.addLevelGroup(env.DB, chatId, level);
+    await reply(exclusive
+      ? '🔒 Registered as EXCLUSIVE group: no queue, no seat limit, joiners are not kicked, no missed-day kicks. Reports, status, reminders, streaks and the language rule work as usual.'
+      : `✅ Registered as ${seats.levelLabel(level)} group (max 10 students).`);
+    if (!exclusive) await seats.fillSeats(bot, env, level);
+  }
+
+  bot.callbackQuery(/^ag:(A2|B1|B2C1|EXCL)$/, async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    if (!isGroup(ctx) || !(await isChatAdmin(ctx))) return;
+    return registerGroupAs(ctx, ctx.match[1]);
+  });
+
+  bot.command('removegroup', async (ctx) => {
+    if (!isGroup(ctx) || !(await isChatAdmin(ctx))) return;
+    const kb = new InlineKeyboard().text('Yes, remove', 'rg:yes').text('Cancel', 'rg:no');
+    await ctx.reply('Unregister this group as a level group?', { reply_markup: kb });
+  });
+
+  bot.callbackQuery(/^rg:(yes|no)$/, async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    if (!isGroup(ctx) || !(await isChatAdmin(ctx))) return;
+    if (ctx.match[1] === 'yes') {
+      await db.removeLevelGroup(env.DB, ctx.chat.id);
+      return ctx.editMessageText('🗑 Group unregistered.');
+    }
+    return ctx.editMessageText('Cancelled.');
+  });
+
+  // ---------- joins / leaves ----------
+  bot.on('chat_member', async (ctx) => {
+    const upd = ctx.chatMember;
+    const chat = ctx.chat;
+    const oldS = upd.old_chat_member.status;
+    const newS = upd.new_chat_member.status;
+    const user = upd.new_chat_member.user;
+    const lg = await db.getLevelGroup(env.DB, chat.id);
+
+    const wasIn = ['member', 'restricted', 'administrator', 'creator'].includes(oldS);
+    const isIn = ['member', 'restricted', 'administrator', 'creator'].includes(newS);
+
+    if (!wasIn && isIn && newS === 'member') {
+      if (user.is_bot) return;
+
+      if (lg && lg.level !== seats.EXCL && !seats.isAdminId(env, user.id)) {
+        const link = upd.invite_link?.invite_link;
+        const inv = link ? await db.getInvite(env.DB, link) : null;
+        const ok = inv && inv.status === 'active' && inv.user_id === user.id && inv.chat_id === chat.id;
+        if (!ok) {
+          try { await seats.kickUser(bot, chat.id, user.id); } catch (e) {
+            await notify(`Could not kick uninvited user ${user.id} from ${chat.id}: ${e.description || e}`);
+          }
+          await db.logEvent(env.DB, 'kick_uninvited', chat.id, user.id);
+          return;
+        }
+        await db.setInviteStatus(env.DB, inv.link, 'used');
+        try { await ctx.api.revokeChatInviteLink(chat.id, inv.link); } catch { /* ignore */ }
+        await db.updateUser(env.DB, user.id, { level: lg.level });
+      }
+
+      await db.registerGroup(env.DB, chat.id, chat.title);
+      await db.addMember(env.DB, chat.id, user.id, user.username || user.first_name, logic.todayTehran());
+      await db.logEvent(env.DB, 'join', chat.id, user.id);
+    }
+
+    if (wasIn && !isIn) {
+      await db.removeMember(env.DB, chat.id, user.id);
+      if (lg) {
+        await db.logEvent(env.DB, 'leave', chat.id, user.id);
+        const u = await db.getUser(env.DB, user.id);
+        if (u && u.level === lg.level) await db.updateUser(env.DB, user.id, { level: null });
+        if (lg.level !== seats.EXCL) await seats.fillSeats(bot, env, lg.level);
+      }
+    }
+  });
+
+  // auto-delete "X joined" / "X left" service messages
+  bot.on(['message:new_chat_members', 'message:left_chat_member'], async (ctx) => {
+    if (!isGroup(ctx)) return;
+    await ctx.deleteMessage().catch(() => {});
+  });
+
+  // ---------- messages in groups ----------
+  bot.on('message:text', async (ctx) => {
+    if (!ctx.from || !isGroup(ctx)) return;
+    const chatId = ctx.chat.id;
+    const text = ctx.message.text;
+
+    // Language rule: no Persian / Arabic script
+    if (logic.hasPersianArabic(text)) {
+      try {
+        await ctx.deleteMessage();
+      } catch {
+        await notify(`Could not delete Persian message in chat ${chatId}. Give the bot "Delete messages" permission.`);
+      }
+      const prev = await db.getState(env.DB, chatId, 'persian_warn');
+      if (prev) await ctx.api.deleteMessage(chatId, Number(prev)).catch(() => {});
+      const name = esc(ctx.from.first_name || ctx.from.username || 'User');
+      const m = await ctx.reply(
+        `Persisch ist nicht erlaubt\n👤 <a href="tg://user?id=${ctx.from.id}">${name}</a> (ID: <code>${ctx.from.id}</code>)`,
+        { parse_mode: 'HTML' }
+      );
+      await db.setState(env.DB, chatId, 'persian_warn', String(m.message_id));
+      return;
+    }
+
+    await db.registerGroup(env.DB, chatId, ctx.chat.title);
+    await db.addMember(env.DB, chatId, ctx.from.id, ctx.from.username || ctx.from.first_name, logic.todayTehran());
+
+    if (logic.classifyMessage(text, 0) === 'ignore') return;   // no #bericht tag
+    const limit = await db.getSettings(env.DB, chatId);
+    const result = logic.classifyMessage(text, limit);
+
+    const reply = (msg) => ctx.reply(msg, { reply_parameters: { message_id: ctx.message.message_id } });
+
+    if (result === 'short') {
+      return reply(`⚠️ Report too short. Minimum is ${limit} characters, yours has ${text.length}.`);
+    }
+
+    const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 30 }).toISODate();
+    const hash = logic.textHash(text);
+    if (await db.isCopy(env.DB, chatId, hash, since)) {
+      return reply('❌ Rejected: this text matches a report already submitted.');
+    }
+
+    const saved = await db.saveReport(
+      env.DB, chatId, ctx.from.id, logic.todayTehran(), text, hash, new Date().toISOString()
+    );
+    return reply(saved
+      ? '✅ Report registered for ' + logic.todayTehran() + '.'
+      : 'ℹ️ You already have a report for today.');
+  });
+
+  bot.catch((err) => console.error('Bot error:', err.error ?? err));
+  return bot;
+}
+
+export default {
+  async fetch(request, env) {
+    const bot = createBot(env);
     return webhookCallback(bot, 'cloudflare-mod')(request);
   },
-  
-  async scheduled(event, env, ctx) {
+
+  async scheduled(event, env) {
     const bot = new Bot(env.BOT_TOKEN);
-    
-    // Post daily reports
-    await postDailyReport(bot, env.DB);
-    
-    // Cleanup old reports
-    await cleanupOldReports(env.DB);
-  }
+    try {
+      if (event.cron === '30 20 * * *') {          // 00:00 Tehran
+        await postDailyReport(bot, env.DB);
+        await seats.enforceMissedDays(bot, env);
+        await cleanup(env.DB);
+        await seats.sendAdminSummary(bot, env);
+      } else if (event.cron === '*/10 * * * *') {  // every 10 min
+        await seats.expireInvites(bot, env);
+        for (const l of Object.keys(seats.LEVELS)) await seats.fillSeats(bot, env, l);
+      } else if (event.cron === '30 16 * * *') {   // 20:00 Tehran
+        await seats.sendReminders(bot, env);
+      }
+    } catch (e) {
+      console.error('scheduled failed', event.cron, e);
+    }
+  },
 };
