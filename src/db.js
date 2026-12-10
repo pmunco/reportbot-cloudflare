@@ -46,10 +46,18 @@ export async function saveReport(db, chatId, userId, date, text, textHash, creat
   return result.meta.changes > 0;
 }
 
-export async function isCopy(db, chatId, textHash, since) {
+/**
+ * Is this text already used in the last days? Counts every member's reports (also invalidated
+ * ones, so flagged text can't simply be resubmitted) but NOT the member's own valid report of
+ * today (that is "already reported today", not a copy).
+ */
+export async function isCopy(db, chatId, textHash, since, userId, today) {
   const result = await db.prepare(
-    'SELECT 1 FROM reports WHERE chat_id = ? AND text_hash = ? AND date >= ? AND valid = 1 LIMIT 1'
-  ).bind(chatId, textHash, since).first();
+    `SELECT 1 FROM reports
+     WHERE chat_id = ? AND text_hash = ? AND date >= ?
+       AND NOT (user_id = ? AND date = ? AND valid = 1)
+     LIMIT 1`
+  ).bind(chatId, textHash, since, userId, today).first();
   return !!result;
 }
 
@@ -58,6 +66,26 @@ export async function findReportId(db, chatId, userId, date) {
     'SELECT id FROM reports WHERE chat_id = ? AND user_id = ? AND date = ? AND valid = 1'
   ).bind(chatId, userId, date).first();
   return result?.id || null;
+}
+
+/** Most recent valid report of today, or (if none) of yesterday – covers reviews just after midnight. */
+export async function findRecentReportId(db, chatId, userId, today, yesterday) {
+  const result = await db.prepare(
+    'SELECT id FROM reports WHERE chat_id = ? AND user_id = ? AND date IN (?, ?) AND valid = 1 ORDER BY date DESC LIMIT 1'
+  ).bind(chatId, userId, today, yesterday).first();
+  return result?.id || null;
+}
+
+/** Reports still hashed the old (ASCII-only) way, inside the copy-detection window. */
+export async function getOldHashReports(db, since, limit) {
+  const r = await db.prepare(
+    "SELECT id, text FROM reports WHERE date >= ? AND text_hash NOT LIKE 'u%' LIMIT ?"
+  ).bind(since, limit).all();
+  return r.results || [];
+}
+
+export async function setReportHash(db, id, hash) {
+  await db.prepare('UPDATE reports SET text_hash = ? WHERE id = ?').bind(hash, id).run();
 }
 
 export async function addFlag(db, reportId, flaggerId) {
@@ -364,4 +392,38 @@ export async function countRecentSupport(db, userId, since) {
     'SELECT COUNT(*) c FROM support_messages WHERE user_id = ? AND created_at >= ?'
   ).bind(userId, since).first();
   return r?.c || 0;
+}
+
+// ---- users / broadcasts ----
+export async function countUsers(db) {
+  const r = await db.prepare('SELECT COUNT(*) c FROM users').first();
+  return r?.c || 0;
+}
+
+export async function createBroadcast(db, text, adminId, total) {
+  const r = await db.prepare(
+    "INSERT INTO broadcasts (text, admin_id, created_at, status, total) VALUES (?, ?, ?, 'running', ?)"
+  ).bind(text, adminId, Math.floor(Date.now() / 1000), total).run();
+  return r.meta.last_row_id;
+}
+
+export async function getRunningBroadcast(db) {
+  return await db.prepare("SELECT * FROM broadcasts WHERE status = 'running' ORDER BY id LIMIT 1").first();
+}
+
+export async function getUsersAfter(db, afterId, limit) {
+  const r = await db.prepare(
+    'SELECT user_id FROM users WHERE user_id > ? ORDER BY user_id LIMIT ?'
+  ).bind(afterId, limit).all();
+  return r.results || [];
+}
+
+export async function updateBroadcast(db, id, lastUserId, sentInc, failedInc, status) {
+  await db.prepare(
+    'UPDATE broadcasts SET last_user_id = ?, sent = sent + ?, failed = failed + ?, status = ? WHERE id = ?'
+  ).bind(lastUserId, sentInc, failedInc, status, id).run();
+}
+
+export async function getBroadcast(db, id) {
+  return await db.prepare('SELECT * FROM broadcasts WHERE id = ?').bind(id).first();
 }

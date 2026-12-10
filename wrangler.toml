@@ -9,7 +9,7 @@ database_name = "reportbot"
 database_id = "4404bbb7-61fa-4070-ab8b-14c2b07038ff"
 
 [triggers]
-crons = ["30 20 * * *", "*/10 * * * *", "30 16 * * *"]  # 00:00 Tehran report / link+queue upkeep / 20:00 Tehran reminders
+crons = ["30 20 * * *", "* * * * *", "30 16 * * *"]  # 00:00 Tehran report / every minute: links, queue, broadcasts / 20:00 Tehran reminders
 
 [vars]
 # Non-secret environment variables can go here

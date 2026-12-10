@@ -14,7 +14,7 @@ export const nowSec = () => Math.floor(Date.now() / 1000);
 
 // ADMIN_ID may hold several ids separated by commas
 export const adminIds = (env) =>
-  String(env.ADMIN_ID || '').split(',').map((s) => parseInt(s.trim(), 10)).filter(Number.isFinite);
+  (String(env.ADMIN_ID ?? '').match(/-?\d+/g) || []).map(Number).filter(Number.isFinite);
 export const isAdminId = (env, id) => adminIds(env).includes(id);
 
 export async function notifyAdmins(bot, env, text) {
@@ -74,9 +74,29 @@ async function revokeInvite(bot, inv, status) {
   return status;
 }
 
+/**
+ * Tiny cross-request lock (stored in the database, expires after 30 s) so two requests
+ * can't hand out the same seat at the same time. Returns false if somebody else holds it.
+ */
+export async function withLock(env, name, fn) {
+  const now = nowSec();
+  const r = await env.DB.prepare(
+    `INSERT INTO bot_state (chat_id, key, value) VALUES (0, ?, ?)
+     ON CONFLICT(chat_id, key) DO UPDATE SET value = excluded.value
+     WHERE CAST(bot_state.value AS INTEGER) < ?`
+  ).bind(`lock_${name}`, String(now), now - 30).run();
+  if (!r.meta.changes) return false;
+  try { await fn(); } finally { await db.delState(env.DB, 0, `lock_${name}`).catch(() => {}); }
+  return true;
+}
+
 /** Give free seats of a level to people waiting in the queue (FIFO). */
 export async function fillSeats(bot, env, level) {
   if (!(await db.peekQueue(env.DB, level))) return;
+  await withLock(env, `fill_${level}`, () => fillSeatsLocked(bot, env, level));
+}
+
+async function fillSeatsLocked(bot, env, level) {
   const groups = await db.getLevelGroups(env.DB, level);
   for (const g of groups) {
     let free = await freeSeats(bot, env, g);
@@ -92,7 +112,7 @@ export async function fillSeats(bot, env, level) {
         await notifyAdmins(bot, env,
           `⚠️ Cannot create invite links in "${levelLabel(level)}" group ${g.chat_id}. ` +
           `Make the bot admin with "Invite users" permission.\n${e.description || e}`);
-        return;
+        break;   // try the next group of this level
       }
 
       try {
@@ -165,7 +185,8 @@ export async function expireInvites(bot, env) {
     await db.setInviteStatus(env.DB, inv.link, 'expired');
     await revokeInvite(bot, inv);
     await db.logEvent(env.DB, 'expire', inv.chat_id, inv.user_id);
-    await db.updateUser(env.DB, inv.user_id, { level: null });
+    const inside = (await db.getUserGroups(env.DB, inv.user_id)).some((g) => g.level === inv.level);
+    if (!inside) await db.updateUser(env.DB, inv.user_id, { level: null });
     levels.add(inv.level);
     try {
       const lang = await db.getLang(env.DB, inv.user_id);
@@ -217,6 +238,9 @@ export async function buildSummary(bot, env) {
     `links sent ${ev.invite || 0} · links expired ${ev.expire || 0}`,
     `reports today: ${await db.countReportsOnDate(env.DB, logic.todayTehran())}`,
     `📥 open support messages: ${await db.countOpenSupport(env.DB)}`);
+  if (!env.WEBHOOK_SECRET) {
+    lines.push('', '⚠️ WEBHOOK_SECRET is not set: anyone who knows the Worker URL could send fake updates. See README → Security.');
+  }
   return lines.join('\n');
 }
 
@@ -228,7 +252,7 @@ export async function sendAdminSummary(bot, env) {
 /**
  * Daily (00:00 Tehran): count missed report days of the current month per member.
  * Warn at limit-2 and limit-1 (only on a day with a new miss), kick at limit.
- * Excused days don't count. Days before/at the join date don't count.
+ * Excused days don't count. Days before the join date don't count (same as the ⚪️ in the grid).
  * Skips admins and exclusive groups. Limit per group via admin panel (0 = off).
  */
 export async function enforceMissedDays(bot, env) {
@@ -254,13 +278,12 @@ export async function enforceMissedDays(bot, env) {
 
     for (const m of members) {
       if (admins.has(m.user_id) || isAdminId(env, m.user_id)) continue;
-      const afterJoin = DateTime.fromISO(m.joined_at).plus({ days: 1 }).toISODate();
-      const start = afterJoin > monthStart ? afterJoin : monthStart;
+      const start = m.joined_at > monthStart ? m.joined_at : monthStart;   // days before joining don't count
       let missed = 0;
       for (let d = DateTime.fromISO(start); d.toISODate() <= yesterday; d = d.plus({ days: 1 })) {
         if (!done.has(`${m.user_id}|${d.toISODate()}`)) missed++;
       }
-      const missedYesterday = yesterday >= start && !done.has(`${m.user_id}|${yesterday}`);
+      const missedOnLastDay = yesterday >= start && !done.has(`${m.user_id}|${yesterday}`);   // the day just ended
       const lang = users.get(m.user_id)?.lang || 'de';
 
       if (missed >= limit) {
@@ -274,10 +297,75 @@ export async function enforceMissedDays(bot, env) {
         await db.setState(env.DB, 0, `cooldown_${m.user_id}`, String(nowSec() + WEEK));
         try { await bot.api.sendMessage(m.user_id, t(lang, 'kicked_missed', { limit })); } catch { /* not started */ }
         await notifyAdmins(bot, env, `🚫 Removed ${m.username || m.user_id} from ${levelLabel(g.level)} group "${g.title || g.chat_id}" (${missed} missed days).`);
-      } else if (missedYesterday && limit >= 3 && missed >= limit - 2) {
+      } else if (missedOnLastDay && limit >= 3 && missed >= limit - 2) {
         try { await bot.api.sendMessage(m.user_id, t(lang, 'warn_missed', { n: missed, limit })); } catch { /* not started */ }
       }
     }
     await fillSeats(bot, env, g.level);
   }
+}
+
+
+/** User leaves the queue or cancels an unused invite link; freed seats go to the next person. */
+export async function releaseWaiting(bot, env, userId) {
+  const q = await db.getQueueRow(env.DB, userId);
+  const invs = await db.getActiveInvitesForUser(env.DB, userId);
+  await db.removeFromQueue(env.DB, userId);
+  for (const inv of invs) {
+    await revokeInvite(bot, inv);
+    await db.setInviteStatus(env.DB, inv.link, 'revoked');
+  }
+  await db.updateUser(env.DB, userId, { level: null });
+  const levels = new Set([q?.level, ...invs.map((i) => i.level)].filter(Boolean));
+  for (const l of levels) await fillSeats(bot, env, l);
+}
+
+/**
+ * Delivers a running broadcast in small batches (cron, every minute) so it
+ * stays inside Cloudflare's per-invocation request limit.
+ */
+const BROADCAST_BATCH = 35;
+export async function broadcastTick(bot, env) {
+  const job = await db.getRunningBroadcast(env.DB);
+  if (!job) return;
+  const users = await db.getUsersAfter(env.DB, job.last_user_id, BROADCAST_BATCH);
+  let sent = 0, failed = 0, last = job.last_user_id, rateLimited = false;
+
+  for (let i = 0; i < users.length && !rateLimited; i += 10) {
+    const chunk = users.slice(i, i + 10);
+    const results = await Promise.all(chunk.map(async (u) => {
+      try { await bot.api.sendMessage(u.user_id, job.text); return 'ok'; }
+      catch (e) { return e?.error_code === 429 ? 'rate' : 'fail'; }
+    }));
+    for (let k = 0; k < chunk.length; k++) {
+      if (results[k] === 'rate') { rateLimited = true; break; }
+      results[k] === 'ok' ? sent++ : failed++;
+      last = chunk[k].user_id;
+    }
+  }
+
+  const done = !rateLimited && users.length < BROADCAST_BATCH;
+  await db.updateBroadcast(env.DB, job.id, last, sent, failed, done ? 'done' : 'running');
+  if (done && job.admin_id) {
+    const fin = await db.getBroadcast(env.DB, job.id);
+    try {
+      await bot.api.sendMessage(job.admin_id,
+        `✅ Broadcast #${job.id} finished.\nDelivered: ${fin.sent} · Failed: ${fin.failed} (blocked the bot) · Total: ${fin.total}`);
+    } catch { /* ignore */ }
+  }
+}
+
+/**
+ * One-time migration: reports from the last 30 days that were hashed the old (ASCII-only) way
+ * are re-hashed a few at a time, so copy detection keeps working across the update.
+ */
+export async function rehashTick(env) {
+  const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 31 }).toISODate();
+  const rows = await db.getOldHashReports(env.DB, since, 20);
+  for (const r of rows) await db.setReportHash(env.DB, r.id, logic.textHash(r.text));
+}
+
+/** Create a Bot for cron jobs (honours API_ROOT like the webhook bot). */
+export function cronBot(Bot, env) {
+  return new Bot(env.BOT_TOKEN, env.API_ROOT ? { client: { apiRoot: env.API_ROOT } } : undefined);
 }

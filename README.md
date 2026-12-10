@@ -33,8 +33,10 @@ Members post a daily `#bericht` report, the bot tracks who reported, and it mana
   - ❌ copy of an earlier report
   - ℹ️ already reported today
 - Copy detection compares reports from the last 30 days.
+- A new answer replaces the bot's previous answer of the same kind (e.g. a second `/status` deletes the first; a member keeps one acknowledgement).
 - Days follow **Tehran time** (UTC+3:30, no DST).
-- At **00:00 Tehran** the bot posts a 7-day status grid (🟢 report · 🟡 excused · 🔴 missed).
+- At **00:00 Tehran** the bot posts a 7-day status grid: 🟢 report · 🟡 excused · 🔴 missed · ⭕️ today, still open · ⚪️ before the member joined.
+  Example for someone who joined 2 days ago, reported, skipped a day, and hasn't reported today: `⚪️⚪️⚪️⚪️🟢🔴⭕️`
 - `/flag` on a report: 3 flags from different members invalidate it. Admins can `/invalidate` directly.
 
 ### Level groups, queue and invite links
@@ -59,22 +61,32 @@ Members post a daily `#bericht` report, the bot tracks who reported, and it mana
 - Warning DMs at limit−2 and limit−1 (only on a day with a new miss).
 - At the limit the member is **removed** and notified; the seat goes to the queue.
 - **1-week cooldown** before they can request a seat again.
-- Admins, exclusive groups and a member's join day are exempt. The counter resets every month.
+- Admins and exclusive groups are exempt. Days before a member joined (⚪️) don't count. The counter resets every month.
 
 ### Private chat (all buttons)
 - First `/start`: choose language (**پارسی / English / Deutsch**) → read the rules in that language → press the **accept** button → main menu.
-- Menu buttons: choose/change level · queue position · my streak · leaderboard · reminders on/off · language · rules · help.
+- Menu buttons: choose/change level · queue position · my streak · leaderboard · reminders on/off · language · AI prompt · contact admin · rules · FAQ · help.
+- Every screen has a **Back** button, and every action is confirmed with a message.
+- **Leave the queue** (or cancel an unused invite link) with one button; the queue and the seat are updated immediately.
 
 ### Learning workflow and AI prompt
 - The rules explain that reports **don't need to be perfect**: write it yourself, check and correct it with an AI, post the corrected version.
 - `/prompt` (private chat, or in a group where the bot DMs it) sends a ready-made, copyable prompt for the AI (*German Conversation Maker*: translation, error check, natural alternatives, final version).
-- The prompt text lives in `src/i18n.js` (`AI_PROMPT`) and can be edited freely.
+- The prompt is **personal**: it contains the member's level (A2 / B1 / B2/C1) and is written in the language they chose (English, Deutsch or پارسی), including the translation rule.
+- The prompt text lives in `src/i18n.js` (`aiPrompt`) and can be edited freely.
 
 ### Contact admin (support inbox)
 - Users press **💬 Contact admin** (or `/support`) and write one text message.
 - Admins receive it instantly with **Reply** and **Done** buttons, and it is stored in the **📥 Inbox** of the admin panel.
 - Replies are typed in the private chat with the bot and delivered to the user in their language, with a button to answer back.
 - Limit: 5 messages per user per hour. Text only.
+
+### Broadcast, backup, FAQ
+- **Broadcast**: admin panel → 📢 Broadcast. Write the text, check the preview, confirm. It goes to every user of the bot in batches of about 35 per minute (Cloudflare limits), and you get a message when it is finished.
+- **Backup**: `/backup` (or panel → 💾 Backup) sends a `.sql` file with all progress (members, reports, excuses, users, queue, settings…). Restore it with
+  `npx wrangler d1 execute reportbot --remote --file=reportbot-backup-<date>.sql` (run `schema.sql` first on a new database). Keep a backup before bigger changes.
+- **`/rules`** and **`/faq`** show the rules and a FAQ in the member's language (in a group the bot sends them privately).
+- **Commands are not case-sensitive** (`/Status` = `/status`).
 
 ### Motivation
 - **Streaks**: consecutive reported days (excused days keep the streak alive without adding to it).
@@ -114,6 +126,9 @@ Everything else is done with buttons in the private chat.
 |---|---|---|
 | `/start` | private | Open the menu (language, rules, level) |
 | `/help` | anywhere | Help (general + admin sections) |
+| `/rules` | anywhere | Show the rules again |
+| `/faq` | anywhere | Frequently asked questions |
+| `/id` | anywhere | Show your Telegram ID |
 | `/prompt` | anywhere | AI prompt for correcting your report |
 | `/support` | private | Message the admin |
 | `/status` | group | 7-day status grid |
@@ -123,6 +138,7 @@ Everything else is done with buttons in the private chat.
 | Command | Where | Description |
 |---|---|---|
 | `/panel` | private | Open the admin panel |
+| `/backup` | private | Send a backup file of the database |
 | `/addgroup` | group | Register the group as a level group (button choice) |
 | `/addgroup exclusive` | group | Register as an exclusive group |
 | `/removegroup` | group | Unregister the group |
@@ -137,6 +153,8 @@ Open with `/panel` or the 🛠 button in the menu.
 | Button | Function |
 |---|---|
 | 📥 Inbox | Read, reply to and close support messages |
+| 📢 Broadcast | Message all users of the bot (preview + confirm) |
+| 💾 Backup | Send a backup file |
 | 📊 Summary | Seats, pending links, queues, 24 h counters (also sent daily at 00:00) |
 | 👥 Groups | List registered groups |
 | ✏️ Character limit | Minimum report length per group (±50/±100) |
@@ -159,7 +177,7 @@ npm install
 # 2. create the database and put its id into wrangler.toml
 npx wrangler d1 create reportbot
 
-# 3. create the tables (safe to re-run)
+# 3. create the tables (optional: the bot also creates missing tables itself at startup)
 npx wrangler d1 execute reportbot --remote --file=schema.sql
 
 # 4. secrets
@@ -199,6 +217,24 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 
 ---
 
+## Security
+
+Anyone who knows your Worker URL could post fake updates (for example pretending to be the admin). Protect the webhook with Telegram's **secret token**:
+
+1. Pick a secret (letters, digits, `_` and `-`, up to 256 characters) and register it with the webhook **first**:
+   ```bash
+   curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Type: application/json" -d "{\"url\":\"https://<your-worker>.workers.dev\",\"secret_token\":\"<SECRET>\",\"allowed_updates\":[\"message\",\"chat_member\",\"callback_query\"]}"
+   ```
+2. Then store it in the Worker and redeploy:
+   ```bash
+   npx wrangler secret put WEBHOOK_SECRET
+   npx wrangler deploy
+   ```
+
+Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows a warning. Never commit `.dev.vars` or your bot token.
+
+---
+
 ## Configuration
 
 | Item | Where | Default |
@@ -221,7 +257,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 | Cron (UTC) | Tehran time | Job |
 |---|---|---|
 | `30 20 * * *` | 00:00 | Post status grids, enforce missed days, clean old data, send admin summary |
-| `*/10 * * * *` | every 10 min | Expire links, hand freed seats to the queue |
+| `* * * * *` | every minute | Expire links, hand freed seats to the queue, deliver broadcasts |
 | `30 16 * * *` | 20:00 | Send reminders |
 
 ---
@@ -231,13 +267,17 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 ```
 ├── wrangler.toml        Worker, D1 binding, cron triggers, smart placement
 ├── schema.sql           All tables (CREATE IF NOT EXISTS)
+├── scripts/gen-schema.mjs   Regenerates src/schema.js after editing schema.sql
 └── src/
     ├── index.js         Webhook, group handlers, join checks, language filter, cron entry
-    ├── private.js       Private-chat menus, onboarding, admin panel
+    ├── private.js       Private-chat menus, onboarding, support inbox, broadcast, backup command, admin panel
     ├── seats.js         Seats, queue, invite links, reminders, missed days, summary
     ├── db.js            D1 queries
     ├── logic.js         Dates, report rules, grid, streaks, leaderboard
-    └── i18n.js          fa / en / de texts, rules, help
+    ├── i18n.js          fa / en / de texts, rules, FAQ, help, AI prompt
+    ├── schema.js        Tables are created automatically at startup (generated from schema.sql)
+    ├── replace.js       "Newest answer replaces the old one" helper
+    └── backup.js        Database backup as a restorable .sql file
 ```
 
 ---
@@ -255,11 +295,38 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 | `invites` | Personal links and their status |
 | `bot_state` | Small values (last warning message, missed-day limit, cooldowns, support/reply sessions) |
 | `support_messages` | Support inbox |
+| `broadcasts` | Broadcast jobs and their progress |
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
 
 ---
 
 ## Changelog
+
+### v8 (review fixes)
+- Copy detection used an ASCII-only hash that **dropped ä ö ü ß** (so "für" and "fr" matched). It is now Unicode-aware; existing reports are re-hashed automatically in the background
+- A second report from the same member on the same day is answered with "already reported today" instead of "copy"; invalidated text can no longer simply be resubmitted
+- Members who join with Telegram status `restricted` are now handled like any other join (invite check, member tracking, no double-counted seat)
+- If the bot cannot create invite links in one group, the other groups of that level are still filled
+- A database lock prevents two simultaneous requests from handing out the same seat
+- Stale invite expiry no longer clears the level of someone who is already inside
+- `/flag` and `/invalidate` also find yesterday's report (reviews right after midnight)
+- Very long status grids (large exclusive groups) are split into several messages
+- Optional webhook secret (`WEBHOOK_SECRET`) rejects forged updates
+- Cron jobs honour `API_ROOT` like the webhook; bounded member cache; schema creation retries at most once a minute
+
+### v7
+- **Fix:** errors inside a webhook update no longer return HTTP 500 (Telegram retried the same failing update and could stall the bot). They are logged, reported to the admin and answered with 200
+- **Fix:** commands such as `/help` were swallowed by the private-chat text handler
+- Missing tables are created automatically at startup (no more failures after forgetting `schema.sql`)
+- Admin messages are reported honestly: `/panel` and `/backup` tell non-admins their ID; `/id` for everyone; `ADMIN_ID` is parsed leniently
+- Every successful action now gets a confirmation; every screen has a Back button
+- Leave the queue / cancel an invite link (queue updates immediately)
+- `/rules`, `/faq`, `/id`; commands are case-insensitive
+- A new bot answer replaces the previous one of the same kind (status, ping, help, flags, report acknowledgements, notes, private screens)
+- Status grid: ⚪️ before joining, ⭕️ today still open
+- Admin broadcast to all users (preview, confirm, batched delivery)
+- `/backup` as a restorable `.sql` file
+- Personalised AI prompt: member's level and chosen language (English / Deutsch / پارسی)
 
 ### v6
 - Support inbox: users contact the admin through the bot; admins read and reply in the panel
@@ -308,4 +375,9 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 - Existing group members are not kicked when a group is registered; only new joins are checked.
 - The language filter checks text messages (not captions or edited messages).
 - Admin panel and admin help are in English only.
+- Broadcasts are delivered in batches (about 35 users per minute) because of Cloudflare's per-invocation request limit.
+- Restoring a backup is done from your computer with `wrangler d1 execute` (the Worker itself is not allowed to run thousands of queries).
+- Telegram only lets bots delete messages younger than 48 hours, so very old answers can't be replaced.
+- Copy detection covers the last 30 days and all members of the same group; text that differs only in punctuation, case or spacing counts as a copy.
+- A broadcast reaches everyone who started the bot before it was queued; people who start it during delivery with a lower user ID may be missed.
 - Cloudflare's free plan allows 50 outgoing requests per invocation, which is enough for groups of this size.

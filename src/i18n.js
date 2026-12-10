@@ -168,50 +168,185 @@ const S = {
     de: '🤖 Kopiere den Prompt unten in deine KI (ChatGPT, Gemini, Claude …). Schicke ihr dann deinen Berichtsentwurf – sie korrigiert ihn, und du postest die korrigierte Version.',
     fa: '🤖 پرامپت زیر را در هوش مصنوعی خود (ChatGPT، Gemini، Claude و …) کپی کنید. سپس پیش‌نویس گزارش خود را برایش بفرستید تا اصلاحش کند و شما نسخهٔ اصلاح‌شده را ارسال کنید.',
   },
-  prompt_dm_ok: {
-    en: '📩 I sent you the prompt in a private chat.',
-    de: '📩 Ich habe dir den Prompt privat geschickt.',
-    fa: '📩 پرامپت را در چت خصوصی برایتان فرستادم.',
+  dm_ok: {
+    en: '📩 I sent it to you in a private chat.',
+    de: '📩 Ich habe es dir privat geschickt.',
+    fa: '📩 در چت خصوصی برایتان فرستادم.',
   },
-  prompt_dm_fail: {
-    en: 'Please start me first: https://t.me/{bot} – then send /prompt again.',
-    de: 'Bitte starte mich zuerst: https://t.me/{bot} – und sende dann /prompt erneut.',
-    fa: 'ابتدا ربات را استارت کنید: https://t.me/{bot} – و سپس دوباره /prompt را بفرستید.',
+  dm_fail: {
+    en: 'Please start me first: https://t.me/{bot} – then send the command again.',
+    de: 'Bitte starte mich zuerst: https://t.me/{bot} – und sende den Befehl dann erneut.',
+    fa: 'ابتدا ربات را استارت کنید: https://t.me/{bot} – و سپس دستور را دوباره بفرستید.',
+  },
+  error_generic: {
+    en: '⚠️ Something went wrong. The admin has been notified. Please try again later.',
+    de: '⚠️ Etwas ist schiefgelaufen. Der Admin wurde informiert. Bitte versuche es später erneut.',
+    fa: '⚠️ مشکلی پیش آمد. ادمین مطلع شد. لطفاً بعداً دوباره تلاش کنید.',
+  },
+  lang_set: {
+    en: '✅ Language set to English.',
+    de: '✅ Sprache auf Deutsch eingestellt.',
+    fa: '✅ زبان روی پارسی تنظیم شد.',
+  },
+  rules_accepted: {
+    en: '✅ Rules accepted. Welcome!',
+    de: '✅ Regeln akzeptiert. Willkommen!',
+    fa: '✅ قوانین پذیرفته شد. خوش آمدید!',
+  },
+  rem_on: { en: '✅ Reminders are now on.', de: '✅ Erinnerungen sind jetzt an.', fa: '✅ یادآوری روشن شد.' },
+  rem_off: { en: '✅ Reminders are now off.', de: '✅ Erinnerungen sind jetzt aus.', fa: '✅ یادآوری خاموش شد.' },
+  cancelled: { en: '✖️ Cancelled.', de: '✖️ Abgebrochen.', fa: '✖️ لغو شد.' },
+
+  b_faq: { en: '❓ FAQ', de: '❓ FAQ', fa: '❓ پرسش‌های متداول' },
+  b_leave_queue: { en: '❌ Leave queue', de: '❌ Warteschlange verlassen', fa: '❌ خروج از صف' },
+  b_resend: { en: '🔁 Send link again', de: '🔁 Link erneut senden', fa: '🔁 ارسال دوباره لینک' },
+  b_cancel_invite: { en: '❌ Cancel link', de: '❌ Link verwerfen', fa: '❌ لغو لینک' },
+  left_queue: {
+    en: '✅ You left the queue. You can choose a level again anytime.',
+    de: '✅ Du hast die Warteschlange verlassen. Du kannst jederzeit erneut ein Niveau wählen.',
+    fa: '✅ از صف خارج شدید. هر زمان بخواهید می‌توانید دوباره سطح انتخاب کنید.',
+  },
+  invite_active: {
+    en: '🎟 You have an active invite link for {level} (valid for a limited time).',
+    de: '🎟 Du hast einen aktiven Einladungslink für {level} (zeitlich begrenzt gültig).',
+    fa: '🎟 یک لینک دعوت فعال برای {level} دارید (مدت اعتبار محدود).',
+  },
+  invite_cancelled: {
+    en: '✅ Link cancelled. The seat goes to the next person. You can choose a level again anytime.',
+    de: '✅ Link verworfen. Der Platz geht an die nächste Person. Du kannst jederzeit erneut ein Niveau wählen.',
+    fa: '✅ لینک لغو شد. صندلی به نفر بعدی می‌رسد. هر زمان بخواهید می‌توانید دوباره سطح انتخاب کنید.',
+  },
+
+  faq: {
+    en: `❓ FAQ
+
+1. How do I join a group?
+Menu → «Choose level». If a seat is free you get a personal link (valid for 1 hour). If not, you join the queue.
+
+2. My link doesn't work / expired.
+Every link works once, only for you, for 1 hour. Request a new one in the menu.
+
+3. Why was my report rejected?
+It needs the #bericht tag and the minimum length, and it must not be a copy of an earlier report.
+
+4. Does my report have to be perfect?
+No. Write it yourself, correct it with an AI (/prompt) and post the corrected version.
+
+5. Can I change my level?
+Yes, once a week: menu → «Change level».
+
+6. Why was I removed from the group?
+Too many missed report days in a month (default 5) or joining without your own link. After a missed-days removal you can request a seat again after 7 days.
+
+7. What is an excused day?
+The admin can excuse a day (e.g. illness). It doesn't count as missed and keeps your streak.
+
+8. How do I leave the queue?
+Menu → «Queue position» → «Leave queue».
+
+9. I have another problem.
+Menu → «Contact admin» (or /support).`,
+    de: `❓ FAQ
+
+1. Wie komme ich in eine Gruppe?
+Menü → «Niveau wählen». Ist ein Platz frei, bekommst du einen persönlichen Link (1 Stunde gültig). Sonst kommst du in die Warteschlange.
+
+2. Mein Link funktioniert nicht / ist abgelaufen.
+Jeder Link gilt nur einmal, nur für dich und 1 Stunde. Fordere im Menü einen neuen an.
+
+3. Warum wurde mein Bericht abgelehnt?
+Er braucht den Tag #bericht und die Mindestlänge und darf keine Kopie eines früheren Berichts sein.
+
+4. Muss mein Bericht perfekt sein?
+Nein. Schreibe ihn selbst, korrigiere ihn mit einer KI (/prompt) und poste die korrigierte Version.
+
+5. Kann ich mein Niveau wechseln?
+Ja, einmal pro Woche: Menü → «Niveau wechseln».
+
+6. Warum wurde ich aus der Gruppe entfernt?
+Zu viele verpasste Berichtstage in einem Monat (Standard 5) oder Beitritt ohne eigenen Link. Nach einer Entfernung wegen verpasster Tage kannst du nach 7 Tagen erneut einen Platz anfragen.
+
+7. Was ist ein entschuldigter Tag?
+Der Admin kann einen Tag entschuldigen (z. B. Krankheit). Er zählt nicht als verpasst und erhält deine Serie.
+
+8. Wie verlasse ich die Warteschlange?
+Menü → «Warteposition» → «Warteschlange verlassen».
+
+9. Ich habe ein anderes Problem.
+Menü → «Admin kontaktieren» (oder /support).`,
+    fa: `❓ پرسش‌های متداول
+
+۱. چطور وارد گروه شوم؟
+منو ← «انتخاب سطح». اگر جایی خالی باشد یک لینک شخصی می‌گیرید (۱ ساعت اعتبار). در غیر این صورت وارد صف می‌شوید.
+
+۲. لینک من کار نمی‌کند / منقضی شده.
+هر لینک فقط یک‌بار، فقط برای خودتان و ۱ ساعت معتبر است. از منو لینک جدید بگیرید.
+
+۳. چرا گزارشم رد شد؟
+گزارش باید هشتگ #bericht و حداقل طول را داشته باشد و کپی گزارش قبلی نباشد.
+
+۴. آیا گزارشم باید بی‌نقص باشد؟
+نه. خودتان بنویسید، با هوش مصنوعی اصلاح کنید (/prompt) و نسخهٔ اصلاح‌شده را ارسال کنید.
+
+۵. می‌توانم سطحم را عوض کنم؟
+بله، هفته‌ای یک بار: منو ← «تغییر سطح».
+
+۶. چرا از گروه حذف شدم؟
+به‌خاطر نداشتن گزارش در روزهای زیاد یک ماه (پیش‌فرض ۵ روز) یا ورود بدون لینک شخصی. بعد از حذف به‌خاطر گزارش‌نداشتن، ۷ روز بعد می‌توانید دوباره درخواست دهید.
+
+۷. روز معذور چیست؟
+ادمین می‌تواند یک روز را معذور کند (مثلاً بیماری). غیبت حساب نمی‌شود و رکورد شما حفظ می‌شود.
+
+۸. چطور از صف خارج شوم؟
+منو ← «جایگاه در صف» ← «خروج از صف».
+
+۹. مشکل دیگری دارم.
+منو ← «تماس با ادمین» (یا /support).`,
   },
 
   help_general: {
     en: `👤 General commands
 /start – open the menu (language, rules, level)
 /help – this help
-/status – show the 7-day status grid (inside a group)
+/rules – show the rules again
+/faq – frequently asked questions
 /prompt – AI prompt to correct your report
 /support – message the admin (private chat)
+/status – show the 7-day status grid (inside a group)
 /flag – reply to a report with it to flag it (3 flags invalidate it)
+/id – show your Telegram ID
 
-Everything else works with the buttons in the private chat with me.`,
+Everything else works with the buttons in the private chat with me. Commands are not case-sensitive.`,
     de: `👤 Allgemeine Befehle
 /start – Menü öffnen (Sprache, Regeln, Niveau)
 /help – diese Hilfe
-/status – 7-Tage-Übersicht anzeigen (in einer Gruppe)
+/rules – Regeln erneut anzeigen
+/faq – häufige Fragen
 /prompt – KI-Prompt zum Korrigieren deines Berichts
 /support – Nachricht an den Admin (privater Chat)
+/status – 7-Tage-Übersicht anzeigen (in einer Gruppe)
 /flag – als Antwort auf einen Bericht, um ihn zu melden (3 Meldungen machen ihn ungültig)
+/id – deine Telegram-ID anzeigen
 
-Alles andere läuft über die Buttons im privaten Chat mit mir.`,
+Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschreibung bei Befehlen ist egal.`,
     fa: `👤 دستورهای عمومی
 /start – باز کردن منو (زبان، قوانین، سطح)
 /help – همین راهنما
-/status – نمایش جدول ۷ روزه (داخل گروه)
+/rules – نمایش دوبارهٔ قوانین
+/faq – پرسش‌های متداول
 /prompt – پرامپت هوش مصنوعی برای اصلاح گزارش
 /support – پیام به ادمین (چت خصوصی)
+/status – نمایش جدول ۷ روزه (داخل گروه)
 /flag – روی یک گزارش ریپلای کنید تا گزارش شود (۳ گزارش، آن را باطل می‌کند)
+/id – نمایش شناسهٔ تلگرام شما
 
-بقیه کارها با دکمه‌ها در چت خصوصی با من انجام می‌شود.`,
+بقیه کارها با دکمه‌ها در چت خصوصی با من انجام می‌شود. بزرگ یا کوچک بودن حروف دستورها مهم نیست.`,
   },
 };
 
 export const ADMIN_HELP = `🛠 Admin only
-/panel – admin panel in private chat (inbox, summary, groups, excuses, limits)
+/panel – admin panel in private chat (inbox, broadcast, summary, groups, excuses, limits, backup)
+/backup – send a backup file of the whole database (private chat)
 /addgroup – inside a group: register it as a level group (A2 / B1 / B2-C1)
 /addgroup exclusive – private group: no queue, no seat limit, no kicking of joiners; you add people yourself
 /removegroup – inside a group: unregister it
@@ -229,10 +364,58 @@ export function helpText(lang) {
   return t(lang, 'help_general') + '\n\n' + ADMIN_HELP;
 }
 
-// The prompt users copy into their AI. Edit freely.
-export const AI_PROMPT = `You are the "German Conversation Maker", a friendly German tutor who helps me improve my German speaking and writing.
+// ---------------------------------------------------------------------------
+// AI prompt, personalised by language and level. Edit freely.
+// ---------------------------------------------------------------------------
+const LEVEL_NAMES = { A2: 'A2', B1: 'B1', B2C1: 'B2/C1' };
 
-My level: [A2 / B1 / B2 / C1 – replace this]
+export function aiPrompt(lang, level) {
+  const lv = LEVEL_NAMES[level];
+  if (lang === 'de') {
+    return `Du bist der „German Conversation Maker“, ein freundlicher Deutschlehrer, der mir hilft, mein Sprechen und Schreiben auf Deutsch zu verbessern.
+
+Mein Niveau: ${lv || 'noch nicht festgelegt (gehe von B1 aus)'}
+
+Gehe je nach meiner Eingabe so vor:
+
+1. Wenn ich in einer anderen Sprache (z. B. Englisch) schreibe: Übersetze es in natürliches, muttersprachlich klingendes Deutsch.
+
+2. Wenn ich auf Deutsch schreibe:
+   a) Prüfe den Text auf Grammatik-, Rechtschreib- und Wortwahlfehler. Zeige für jeden Fehler kurz: was falsch war, die Korrektur und die Regel in einem kurzen Satz.
+   b) Gib mir die vollständig korrigierte Version.
+   c) Schlage 1–2 natürlichere, muttersprachliche Alternativen vor und sage, wann sie passen (umgangssprachlich / formell).
+   d) Übersetze das korrigierte Deutsch ins Englische.
+
+3. Wenn ich in einer anderen Sprache als Deutsch oder Englisch schreibe, bitte mich, auf Deutsch oder Englisch zu schreiben.
+
+Stil: Sei ermutigend, kurz und klar. Halte die Erklärungen auf meinem Niveau. Schreibe meinen Text nicht komplett um – behalte meine eigenen Ideen und Formulierungen, wo sie richtig sind, damit ich aus meinen Fehlern lernen kann.
+
+Zeige am Ende den Text immer noch einmal unter der Überschrift „✅ Endgültige Version:“, damit ich ihn kopieren kann.`;
+  }
+  if (lang === 'fa') {
+    return `تو «German Conversation Maker» هستی؛ یک معلم دوستانهٔ زبان آلمانی که به من کمک می‌کند مهارت صحبت کردن و نوشتن آلمانی‌ام را بهتر کنم.
+
+سطح من: ${lv || 'هنوز مشخص نشده (فرض کن B1 است)'}
+
+بسته به ورودی من این‌طور عمل کن:
+
+۱. اگر به فارسی بنویسم: آن را به آلمانیِ طبیعی و شبیه به زبان‌مادری ترجمه کن.
+
+۲. اگر به آلمانی بنویسم:
+   الف) متن را از نظر گرامر، املا و انتخاب واژه بررسی کن. برای هر اشتباه کوتاه بگو: چه چیزی غلط بود، شکل درست، و قاعده را در یک جملهٔ کوتاه.
+   ب) نسخهٔ کاملاً اصلاح‌شده را بده.
+   ج) ۱ تا ۲ جملهٔ جایگزین طبیعی‌تر و شبیه به زبان‌مادری پیشنهاد بده و بگو هر کدام کِی مناسب است (محاوره‌ای / رسمی).
+   د) آلمانیِ اصلاح‌شده را به فارسی ترجمه کن.
+
+۳. اگر به زبانی غیر از فارسی، آلمانی یا انگلیسی بنویسم، از من بخواه به فارسی، آلمانی یا انگلیسی بنویسم.
+
+سبک: تشویق‌کننده، کوتاه و روشن باش. توضیح‌ها را در سطح من نگه دار. متن مرا کاملاً بازنویسی نکن؛ تا جایی که درست است ایده‌ها و عبارت‌های خودم را نگه دار تا از اشتباهاتم یاد بگیرم.
+
+در پایان همیشه متن نهایی را دوباره زیر عنوان «✅ نسخهٔ نهایی:» بنویس تا بتوانم کپی کنم.`;
+  }
+  return `You are the "German Conversation Maker", a friendly German tutor who helps me improve my German speaking and writing.
+
+My level: ${lv || 'not set yet (assume B1)'}
 
 Follow these rules based on my input:
 
@@ -249,3 +432,4 @@ Follow these rules based on my input:
 Style: be encouraging, concise and clear. Keep explanations at my level. Do not rewrite my text completely – keep my own ideas and wording wherever they are correct, so I can learn from my mistakes.
 
 At the end, always show the final text again under the heading "✅ Final version:" so I can copy it.`;
+}

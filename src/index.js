@@ -4,7 +4,9 @@ import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import { registerPrivate } from './private.js';
-import { helpText } from './i18n.js';
+import { replaceMessage } from './replace.js';
+import { ensureSchema } from './schema.js';
+import { t } from './i18n.js';
 
 const RETENTION_DAYS = 120; // reports kept for streaks
 
@@ -12,24 +14,35 @@ const RETENTION_DAYS = 120; // reports kept for streaks
 // repeated writes on every update).
 let cachedBotInfo = null;
 const seen = new Set();
+function markSeen(key) {
+  if (seen.size > 5000) seen.clear();   // keep memory bounded
+  seen.add(key);
+}
 
 const isGroup = (ctx) => ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 async function buildReportText(database, chatId, today = null) {
-  today = today || logic.todayTehran();
-  const since = logic.lastDays(today)[0];
+  const end = today || logic.todayTehran();
+  const since = logic.lastDays(end)[0];
   const members = await db.getActiveMembers(database, chatId);
   const reports = await db.getReportsSince(database, chatId, since);
   const excuses = await db.getExcusesSince(database, chatId, since);
-  return logic.formatReport(logic.buildGrid(members, reports, excuses, today), today);
+  return logic.formatReport(logic.buildGrid(members, reports, excuses, end), end);
 }
 
 async function postDailyReport(bot, database) {
   const yesterday = DateTime.now().setZone(logic.TEHRAN).minus({ days: 1 }).toISODate();
   for (const group of await db.getGroups(database)) {
     try {
-      await bot.api.sendMessage(group.chat_id, await buildReportText(database, group.chat_id, yesterday));
+      const text = await buildReportText(database, group.chat_id, yesterday);
+      // same kind as /status: the newest grid replaces the previous one
+      const parts = logic.splitMessage(text);   // big exclusive groups can exceed Telegram's 4096 limit
+      await replaceMessage(bot.api, database, group.chat_id, 'status', async () => {
+        const out = [];
+        for (const p of parts) out.push(await bot.api.sendMessage(group.chat_id, p));
+        return out;
+      });
     } catch (e) {
       console.error(`Report failed for chat ${group.chat_id}:`, e);
     }
@@ -42,12 +55,62 @@ async function cleanup(database) {
   await db.deleteOldEvents(database, seats.nowSec() - 14 * 86400);
 }
 
+/**
+ * Logs an error, tells the admin (at most once every 5 minutes; works even if the
+ * database is the problem) and tells the user in private chats.
+ */
+async function reportError(bot, env, err) {
+  const e = err?.error ?? err;
+  console.error('Bot error:', e);
+  try {
+    let last = 0;
+    try { last = Number((await db.getState(env.DB, 0, 'last_error_ts')) || 0); } catch { /* db down */ }
+    if (seats.nowSec() - last > 300) {
+      try { await db.setState(env.DB, 0, 'last_error_ts', String(seats.nowSec())); } catch { /* db down */ }
+      await seats.notifyAdmins(bot, env,
+        `⚠️ Bot error: ${String(e?.description || e?.message || e).slice(0, 600)}\nupdate ${err?.ctx?.update?.update_id ?? '-'}`);
+    }
+  } catch (x) { console.error('error report failed', x); }
+  try {
+    const ctx = err?.ctx;
+    if (ctx?.chat?.type === 'private' && ctx.from) {
+      let lang = 'en';
+      try { lang = (await db.getUser(env.DB, ctx.from.id))?.lang || 'en'; } catch { /* db down */ }
+      await ctx.reply(t(lang, 'error_generic'));
+    }
+  } catch { /* ignore */ }
+}
+
 function createBot(env) {
   const cfg = {};
   if (env.API_ROOT) cfg.client = { apiRoot: env.API_ROOT };
   if (cachedBotInfo) cfg.botInfo = cachedBotInfo;     // skips getMe on every update
   const bot = new Bot(env.BOT_TOKEN, cfg);
   const notify = (text) => seats.notifyAdmins(bot, env, text);
+
+  // Commands are not case-sensitive: /Status == /status (the @botname part is kept as is)
+  bot.use((ctx, next) => {
+    const m = ctx.message;
+    const e = m?.entities?.find((x) => x.type === 'bot_command' && x.offset === 0);
+    if (e && m.text) {
+      const tok = m.text.slice(0, e.length);
+      const at = tok.indexOf('@');
+      const lowered = (at === -1 ? tok : tok.slice(0, at)).toLowerCase() + (at === -1 ? '' : tok.slice(at));
+      m.text = lowered + m.text.slice(e.length);
+    }
+    return next();
+  });
+
+  // send a group message; the previous one of the same kind in that chat is deleted
+  const say = (ctx, key, text, extra) =>
+    replaceMessage(ctx.api, env.DB, ctx.chat.id, key, () => ctx.reply(text, extra));
+
+  // today's report, or yesterday's (a review just after midnight Tehran time still finds it)
+  const findReport = (chatId, userId) => {
+    const today = logic.todayTehran();
+    const yesterday = DateTime.fromISO(today).minus({ days: 1 }).toISODate();
+    return db.findRecentReportId(env.DB, chatId, userId, today, yesterday);
+  };
 
   // is this user allowed to run admin commands in this chat?
   async function isChatAdmin(ctx) {
@@ -58,70 +121,74 @@ function createBot(env) {
     } catch { return false; }
   }
 
-  // ---------- private chat (menus, onboarding, admin panel) ----------
-  registerPrivate(bot, env);
+  // ---------- private chat (menus, onboarding, admin panel, /help /rules /faq /prompt /id) ----------
+  const priv = registerPrivate(bot, env);
 
-  // ---------- general commands ----------
-  bot.command('ping', (ctx) => ctx.reply('pong'));
-
-  bot.command('help', async (ctx) => {
-    const user = ctx.from ? await db.getUser(env.DB, ctx.from.id) : null;
-    await ctx.reply(helpText(user?.lang || 'de'));
-  });
+  // ---------- group commands ----------
+  bot.command('ping', (ctx) => say(ctx, 'ping', 'pong'));
 
   bot.command('status', async (ctx) => {
     if (!isGroup(ctx)) return;
     await db.registerGroup(env.DB, ctx.chat.id, ctx.chat.title);
-    await ctx.reply(await buildReportText(env.DB, ctx.chat.id));
+    const parts = logic.splitMessage(await buildReportText(env.DB, ctx.chat.id));
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'status', async () => {
+      const out = [];
+      for (const p of parts) out.push(await ctx.reply(p));
+      return out;
+    });
   });
 
   bot.command('flag', async (ctx) => {
-    if (!isGroup(ctx) || !ctx.message?.reply_to_message?.from) return;
+    if (!isGroup(ctx)) return;
+    const target = ctx.message?.reply_to_message?.from;
+    if (!target) return say(ctx, 'flag', '🚩 Reply to a report with /flag to flag it.');
     const chatId = ctx.chat.id;
     const flaggerId = ctx.from.id;
-    const targetId = ctx.message.reply_to_message.from.id;
-    if (flaggerId === targetId) {
+    if (flaggerId === target.id) {
       await notify(`Self-flag blocked: ${flaggerId} in chat ${chatId}`);
-      return;
+      return say(ctx, 'flag', '🚫 You cannot flag your own report.');
     }
-    const reportId = await db.findReportId(env.DB, chatId, targetId, logic.todayTehran());
-    if (!reportId) return;
+    const reportId = await findReport(chatId, target.id);
+    if (!reportId) return say(ctx, 'flag', '🔎 No recent report found for this person.');
     const { added, count } = await db.addFlag(env.DB, reportId, flaggerId);
-    if (!added) return;
+    if (!added) return say(ctx, 'flag', 'ℹ️ You already flagged this report.');
     if (count >= 3) {
       await db.invalidateReport(env.DB, reportId);
-      await notify(`${targetId} report INVALIDATED in chat ${chatId} (3 flags)`);
-    } else {
-      await notify(`${flaggerId} flagged ${targetId} in chat ${chatId}. Flags: ${count}/3`);
+      await notify(`${target.id} report INVALIDATED in chat ${chatId} (3 flags)`);
+      return say(ctx, 'flag', '❌ Report invalidated (3 flags).');
     }
+    await notify(`${flaggerId} flagged ${target.id} in chat ${chatId}. Flags: ${count}/3`);
+    return say(ctx, 'flag', `🚩 Flag registered (${count}/3).`);
   });
 
   bot.command('invalidate', async (ctx) => {
-    if (!isGroup(ctx) || !ctx.message?.reply_to_message?.from) return;
-    if (!(await isChatAdmin(ctx))) return;
-    const targetId = ctx.message.reply_to_message.from.id;
-    const reportId = await db.findReportId(env.DB, ctx.chat.id, targetId, logic.todayTehran());
-    if (!reportId) return;
+    if (!isGroup(ctx)) return;
+    if (!(await isChatAdmin(ctx))) return say(ctx, 'flag', '⛔ Admins only.');
+    const target = ctx.message?.reply_to_message?.from;
+    if (!target) return say(ctx, 'flag', '🗑 Reply to a report with /invalidate.');
+    const reportId = await findReport(ctx.chat.id, target.id);
+    if (!reportId) return say(ctx, 'flag', '🔎 No recent report found for this person.');
     await db.invalidateReport(env.DB, reportId);
-    await notify(`${targetId} report invalidated by admin ${ctx.from.id} in chat ${ctx.chat.id}`);
+    await notify(`${target.id} report invalidated by admin ${ctx.from.id} in chat ${ctx.chat.id}`);
+    return say(ctx, 'flag', '🗑 Report invalidated. ✅');
   });
 
   // ---------- register / unregister level groups ----------
   bot.command('addgroup', async (ctx) => {
     if (!isGroup(ctx)) return ctx.reply('Send /addgroup inside the group you want to register.');
-    if (!(await isChatAdmin(ctx))) return;
+    if (!(await isChatAdmin(ctx))) return say(ctx, 'addgroup', '⛔ Admins only.');
     if (String(ctx.match || '').trim().toLowerCase() === 'exclusive') {
       return registerGroupAs(ctx, seats.EXCL);
     }
     const kb = new InlineKeyboard();
     for (const [k, label] of Object.entries(seats.LEVELS)) kb.text(label, `ag:${k}`);
     kb.row().text('🔒 Exclusive (private)', `ag:${seats.EXCL}`);
-    await ctx.reply('Which level is this group?', { reply_markup: kb });
+    await say(ctx, 'addgroup', 'Which level is this group?', { reply_markup: kb });
   });
 
   async function registerGroupAs(ctx, level) {
     const chatId = ctx.chat.id;
-    const reply = (txt) => (ctx.callbackQuery ? ctx.editMessageText(txt) : ctx.reply(txt));
+    const reply = (txt) => (ctx.callbackQuery ? ctx.editMessageText(txt) : say(ctx, 'addgroup', txt));
     const exclusive = level === seats.EXCL;
 
     const me = await ctx.api.getChatMember(chatId, ctx.me.id);
@@ -139,7 +206,7 @@ function createBot(env) {
     await db.registerGroup(env.DB, chatId, ctx.chat.title);
     await db.addLevelGroup(env.DB, chatId, level);
     await reply(exclusive
-      ? '🔒 Registered as EXCLUSIVE group: no queue, no seat limit, joiners are not kicked, no missed-day kicks. Reports, status, reminders, streaks and the language rule work as usual.'
+      ? '🔒 Registered as EXCLUSIVE group: no queue, no seat limit, joiners are not kicked, no missed-day kicks. Reports, status, reminders, streaks and the language rule work as usual. ✅'
       : `✅ Registered as ${seats.levelLabel(level)} group (max 10 students).`);
     if (!exclusive) await seats.fillSeats(bot, env, level);
   }
@@ -151,9 +218,10 @@ function createBot(env) {
   });
 
   bot.command('removegroup', async (ctx) => {
-    if (!isGroup(ctx) || !(await isChatAdmin(ctx))) return;
+    if (!isGroup(ctx)) return;
+    if (!(await isChatAdmin(ctx))) return say(ctx, 'addgroup', '⛔ Admins only.');
     const kb = new InlineKeyboard().text('Yes, remove', 'rg:yes').text('Cancel', 'rg:no');
-    await ctx.reply('Unregister this group as a level group?', { reply_markup: kb });
+    await say(ctx, 'addgroup', 'Unregister this group as a level group?', { reply_markup: kb });
   });
 
   bot.callbackQuery(/^rg:(yes|no)$/, async (ctx) => {
@@ -161,9 +229,9 @@ function createBot(env) {
     if (!isGroup(ctx) || !(await isChatAdmin(ctx))) return;
     if (ctx.match[1] === 'yes') {
       await db.removeLevelGroup(env.DB, ctx.chat.id);
-      return ctx.editMessageText('🗑 Group unregistered.');
+      return ctx.editMessageText('🗑 Group unregistered. ✅');
     }
-    return ctx.editMessageText('Cancelled.');
+    return ctx.editMessageText('✖️ Cancelled.');
   });
 
   // ---------- joins / leaves ----------
@@ -175,10 +243,13 @@ function createBot(env) {
     const user = upd.new_chat_member.user;
     const lg = await db.getLevelGroup(env.DB, chat.id);
 
-    const wasIn = ['member', 'restricted', 'administrator', 'creator'].includes(oldS);
-    const isIn = ['member', 'restricted', 'administrator', 'creator'].includes(newS);
+    // "restricted" members are still in the chat only if is_member is true
+    const inChat = (m) => ['member', 'administrator', 'creator'].includes(m.status) ||
+      (m.status === 'restricted' && m.is_member === true);
+    const wasIn = inChat(upd.old_chat_member);
+    const isIn = inChat(upd.new_chat_member);
 
-    if (!wasIn && isIn && newS === 'member') {
+    if (!wasIn && isIn && (newS === 'member' || newS === 'restricted')) {
       if (user.is_bot) return;
 
       if (lg && lg.level !== seats.EXCL && !seats.isAdminId(env, user.id)) {
@@ -199,7 +270,7 @@ function createBot(env) {
 
       await db.registerGroup(env.DB, chat.id, chat.title);
       await db.addMember(env.DB, chat.id, user.id, user.username || user.first_name, logic.todayTehran());
-      seen.add(`${chat.id}:${user.id}`);
+      markSeen(`${chat.id}:${user.id}`);
       await db.logEvent(env.DB, 'join', chat.id, user.id);
     }
 
@@ -220,6 +291,9 @@ function createBot(env) {
     if (!isGroup(ctx)) return;
     await ctx.deleteMessage().catch(() => {});
   });
+
+  // private text nobody else handled (unknown commands) -> menu. Must come after all commands.
+  bot.chatType('private').on('message:text', priv.fallback);
 
   // ---------- messages in groups ----------
   bot.on('message:text', async (ctx) => {
@@ -253,7 +327,7 @@ function createBot(env) {
     if (!seen.has(key)) {
       await db.touchMember(env.DB, chatId, ctx.chat.title, ctx.from.id,
         ctx.from.username || ctx.from.first_name, logic.todayTehran());
-      seen.add(key);
+      markSeen(key);
     }
 
     if (logic.classifyMessage(text, 0) === 'ignore') return;   // no #bericht tag
@@ -261,16 +335,17 @@ function createBot(env) {
     const hash = logic.textHash(text);
     const [limit, isCopy] = await Promise.all([
       db.getSettings(env.DB, chatId),
-      db.isCopy(env.DB, chatId, hash, since),
+      db.isCopy(env.DB, chatId, hash, since, ctx.from.id, logic.todayTehran()),
     ]);
     const result = logic.classifyMessage(text, limit);
 
-    const reply = (msg) => ctx.reply(msg, { reply_parameters: { message_id: ctx.message.message_id } });
+    // one answer per member: a new answer replaces the previous one
+    const reply = (msg) => replaceMessage(ctx.api, env.DB, chatId, `ack_${ctx.from.id}`,
+      () => ctx.reply(msg, { reply_parameters: { message_id: ctx.message.message_id } }));
 
     if (result === 'short') {
       return reply(`⚠️ Report too short. Minimum is ${limit} characters, yours has ${text.length}.`);
     }
-
     if (isCopy) {
       return reply('❌ Rejected: this text matches a report already submitted.');
     }
@@ -283,29 +358,43 @@ function createBot(env) {
       : 'ℹ️ You already have a report for today.');
   });
 
-  bot.catch((err) => console.error('Bot error:', err.error ?? err));
+  bot.catch((err) => reportError(bot, env, err));
+
   return bot;
 }
 
 export default {
   async fetch(request, env) {
+    await ensureSchema(env.DB);
     const bot = createBot(env);
-    const res = await webhookCallback(bot, 'cloudflare-mod')(request);
-    if (!cachedBotInfo && bot.isInited()) cachedBotInfo = bot.botInfo;
-    return res;
+    try {
+      // If WEBHOOK_SECRET is set, only requests carrying Telegram's secret header are accepted
+      const opts = env.WEBHOOK_SECRET ? { secretToken: env.WEBHOOK_SECRET } : undefined;
+      const res = await webhookCallback(bot, 'cloudflare-mod', opts)(request);
+      if (!cachedBotInfo && bot.isInited()) cachedBotInfo = bot.botInfo;
+      return res;
+    } catch (err) {
+      // grammY does not route webhook errors to bot.catch. Answer 200 so Telegram
+      // does not retry (and get stuck on) the same failing update.
+      await reportError(bot, env, err);
+      return new Response('ok');
+    }
   },
 
   async scheduled(event, env) {
-    const bot = new Bot(env.BOT_TOKEN);
+    await ensureSchema(env.DB);
+    const bot = seats.cronBot(Bot, env);
     try {
       if (event.cron === '30 20 * * *') {          // 00:00 Tehran
         await postDailyReport(bot, env.DB);
         await seats.enforceMissedDays(bot, env);
         await cleanup(env.DB);
         await seats.sendAdminSummary(bot, env);
-      } else if (event.cron === '*/10 * * * *') {  // every 10 min
+      } else if (event.cron === '* * * * *') {     // every minute
         await seats.expireInvites(bot, env);
         for (const l of Object.keys(seats.LEVELS)) await seats.fillSeats(bot, env, l);
+        await seats.broadcastTick(bot, env);
+        await seats.rehashTick(env);
       } else if (event.cron === '30 16 * * *') {   // 20:00 Tehran
         await seats.sendReminders(bot, env);
       }

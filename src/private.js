@@ -3,18 +3,23 @@ import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
-import { t, helpText, LANGS, AI_PROMPT } from './i18n.js';
+import { t, helpText, LANGS, aiPrompt } from './i18n.js';
+import { replaceMessage } from './replace.js';
+import { buildBackupSql, backupFile } from './backup.js';
 
 const { LEVELS, levelLabel } = seats;
 
 const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const SUPPORT_WINDOW = 1800;   // seconds a user has to type the support message
 const REPLY_WINDOW = 900;      // seconds an admin has to type a reply
+const BCAST_WINDOW = 900;      // seconds an admin has to type the broadcast text
 
-/** Send the AI prompt (intro + copyable block). Throws if the user can't be messaged. */
-export async function sendPrompt(api, chatId, lang) {
-  await api.sendMessage(chatId, t(lang, 'prompt_intro'));
-  await api.sendMessage(chatId, `<pre>${escHtml(AI_PROMPT)}</pre>`, { parse_mode: 'HTML' });
+/** Send the personalised AI prompt (intro + copyable block). Throws if the user can't be messaged. */
+export async function sendPrompt(api, DB, chatId, lang, level) {
+  return replaceMessage(api, DB, chatId, 'prompt', async () => [
+    await api.sendMessage(chatId, t(lang, 'prompt_intro')),
+    await api.sendMessage(chatId, `<pre>${escHtml(aiPrompt(lang, level))}</pre>`, { parse_mode: 'HTML' }),
+  ]);
 }
 
 export function registerPrivate(bot, env) {
@@ -27,33 +32,35 @@ export function registerPrivate(bot, env) {
     return await db.getUser(env.DB, f.id);
   }
 
+  /** Show a screen: edit the pressed message, or send a new one that replaces the previous screen. */
   async function show(ctx, text, kb, extra = {}) {
-    const opts = { reply_markup: kb, ...extra };
-    try {
-      if (ctx.callbackQuery) await ctx.editMessageText(text, opts);
-      else await ctx.reply(text, opts);
-    } catch (e) {
-      if (String(e.description || e).includes('not modified')) return;
-      await ctx.reply(text, opts).catch((err) => console.error('show failed', err));
+    const opts = { ...(kb ? { reply_markup: kb } : {}), ...extra };
+    if (ctx.callbackQuery) {
+      try { await ctx.editMessageText(text, opts); return; }
+      catch (e) { if (String(e.description || e).includes('not modified')) return; }
     }
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'screen', () => ctx.reply(text, opts))
+      .catch((err) => console.error('show failed', err));
   }
 
   const backKb = (lang) => new InlineKeyboard().text(t(lang, 'b_back'), 'menu');
+  const withNote = (note, text) => (note ? `${note}\n\n${text}` : text);
 
-  function showLang(ctx) {
+  function showLang(ctx, withBack = false, lang = 'en') {
     const kb = new InlineKeyboard();
     for (const [code, name] of Object.entries(LANGS)) kb.text(name, `lang:${code}`);
+    if (withBack) kb.row().text(t(lang, 'b_back'), 'menu');
     return show(ctx, t('en', 'pick_lang'), kb);
   }
 
-  function showRules(ctx, user, withAccept) {
+  function showRules(ctx, user, withAccept, note = '') {
     const kb = new InlineKeyboard();
     if (withAccept) kb.text(t(user.lang, 'rules_btn'), 'rules:ok');
     else kb.text(t(user.lang, 'b_back'), 'menu');
-    return show(ctx, t(user.lang, 'rules'), kb);
+    return show(ctx, withNote(note, t(user.lang, 'rules')), kb);
   }
 
-  function showMenu(ctx, user) {
+  function showMenu(ctx, user, note = '') {
     const lang = user.lang;
     const kb = new InlineKeyboard();
     if (user.level) kb.text(t(lang, 'b_change'), 'chg');
@@ -63,9 +70,10 @@ export function registerPrivate(bot, env) {
     kb.text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem')
       .text(t(lang, 'b_lang'), 'langmenu').row();
     kb.text(t(lang, 'b_prompt'), 'prompt').text(t(lang, 'b_support'), 'sup').row();
-    kb.text(t(lang, 'b_rules'), 'rules').text(t(lang, 'b_help'), 'help').row();
+    kb.text(t(lang, 'b_rules'), 'rules').text(t(lang, 'b_faq'), 'faq').row();
+    kb.text(t(lang, 'b_help'), 'help').row();
     if (isAdmin(ctx.from.id)) kb.text('🛠 Admin panel', 'a:menu').row();
-    return show(ctx, t(lang, 'menu'), kb);
+    return show(ctx, withNote(note, t(lang, 'menu')), kb);
   }
 
   // Returns the user when language + rules are done, otherwise starts onboarding and returns null
@@ -83,11 +91,16 @@ export function registerPrivate(bot, env) {
     return fn(ctx, user, user.lang);
   };
 
-  function levelKb(prefix) {
+  function levelKb(prefix, lang) {
     const kb = new InlineKeyboard();
     for (const [k, label] of Object.entries(LEVELS)) kb.text(label, `${prefix}:${k}`);
+    kb.row().text(t(lang, 'b_back'), 'menu');
     return kb;
   }
+
+  const queueKb = (lang) => new InlineKeyboard()
+    .text(t(lang, 'b_leave_queue'), 'qleave').row()
+    .text(t(lang, 'b_back'), 'menu');
 
   async function reportSeatResult(ctx, lang, res) {
     if (res.status === 'cooldown') return show(ctx, t(lang, 'cooldown', { days: res.days }), backKb(lang));
@@ -95,9 +108,69 @@ export function registerPrivate(bot, env) {
     if (res.status === 'member') return show(ctx, t(lang, 'already_member', { level: levelLabel(res.level) }), backKb(lang));
     if (res.status === 'queued') {
       const key = res.already ? 'already_queued' : 'queued';
-      return show(ctx, t(lang, key, { level: levelLabel(res.level), pos: res.pos }), backKb(lang));
+      return show(ctx, t(lang, key, { level: levelLabel(res.level), pos: res.pos }), queueKb(lang));
     }
   }
+
+  const denyAdmin = (ctx) => ctx.reply(
+    `⛔ Admin only.\nYour Telegram ID: ${ctx.from.id}\n` +
+    '(If this is you: set the ADMIN_ID secret to this number and redeploy.)');
+
+  // ---------- commands that work everywhere ----------
+  bot.command('id', async (ctx) => {
+    if (!ctx.from) return;
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(`Your Telegram ID: ${ctx.from.id}`));
+  });
+
+  async function dmThenNote(ctx, lang, sendFn) {
+    try {
+      await sendFn(ctx.api);
+      await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(t(lang, 'dm_ok')));
+    } catch {
+      await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note',
+        () => ctx.reply(t(lang, 'dm_fail', { bot: ctx.me.username })));
+    }
+  }
+
+  bot.command('help', async (ctx) => {
+    if (!ctx.from) return;
+    const u = await db.getUser(env.DB, ctx.from.id);
+    if (ctx.chat.type === 'private') {
+      const lang = u?.lang || 'en';
+      return show(ctx, helpText(lang), u?.rules_ok ? backKb(lang) : undefined);
+    }
+    const lang = u?.lang || 'de';
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'help', () => ctx.reply(helpText(lang)));
+  });
+
+  async function infoCommand(ctx, kind) {
+    if (!ctx.from) return;
+    if (ctx.chat.type === 'private') {
+      const user = await gate(ctx);
+      if (!user) return;
+      return kind === 'rules'
+        ? showRules(ctx, user, false)
+        : show(ctx, t(user.lang, 'faq'), backKb(user.lang));
+    }
+    const u = await db.getUser(env.DB, ctx.from.id);
+    const lang = u?.lang || 'de';
+    await dmThenNote(ctx, lang, (api) => replaceMessage(api, env.DB, ctx.from.id, 'screen',
+      () => api.sendMessage(ctx.from.id, t(lang, kind), { reply_markup: backKb(lang) })));
+  }
+  bot.command('rules', (ctx) => infoCommand(ctx, 'rules'));
+  bot.command('faq', (ctx) => infoCommand(ctx, 'faq'));
+
+  bot.command('prompt', async (ctx) => {
+    if (!ctx.from) return;
+    const u = await db.getUser(env.DB, ctx.from.id);
+    const priv = ctx.chat.type === 'private';
+    const lang = u?.lang || (priv ? 'en' : 'de');
+    if (priv) return sendPrompt(ctx.api, env.DB, ctx.chat.id, lang, u?.level);
+    await dmThenNote(ctx, lang, (api) => sendPrompt(api, env.DB, ctx.from.id, lang, u?.level));
+  });
+
+  bot.callbackQuery('prompt', guarded((ctx, user, lang) =>
+    sendPrompt(ctx.api, env.DB, ctx.from.id, lang, user.level)));
 
   // ---------- onboarding ----------
   bot.chatType('private').command('start', async (ctx) => {
@@ -107,18 +180,15 @@ export function registerPrivate(bot, env) {
     return showMenu(ctx, user);
   });
 
-  bot.chatType('private').command('panel', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return;
-    return showAdminMenu(ctx);
-  });
-
   bot.callbackQuery(/^lang:(fa|en|de)$/, async (ctx) => {
     await ctx.answerCallbackQuery().catch(() => {});
     await getUser(ctx);
-    await db.updateUser(env.DB, ctx.from.id, { lang: ctx.match[1] });
+    const lang = ctx.match[1];
+    await db.updateUser(env.DB, ctx.from.id, { lang });
     const user = await db.getUser(env.DB, ctx.from.id);
-    if (!user.rules_ok) return showRules(ctx, user, true);
-    return showMenu(ctx, user);
+    const note = t(lang, 'lang_set');
+    if (!user.rules_ok) return showRules(ctx, user, true, note);
+    return showMenu(ctx, user, note);
   });
 
   bot.callbackQuery('rules:ok', async (ctx) => {
@@ -126,19 +196,25 @@ export function registerPrivate(bot, env) {
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
     await db.updateUser(env.DB, ctx.from.id, { rules_ok: 1 });
-    return showMenu(ctx, { ...user, rules_ok: 1 });
+    return showMenu(ctx, { ...user, rules_ok: 1 }, t(user.lang, 'rules_accepted'));
   });
 
-  bot.callbackQuery('langmenu', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); await getUser(ctx); return showLang(ctx); });
+  bot.callbackQuery('langmenu', async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    const user = await getUser(ctx);
+    return showLang(ctx, !!(user.lang && user.rules_ok), user.lang || 'en');
+  });
+
   bot.callbackQuery('menu', guarded((ctx, user) => showMenu(ctx, user)));
   bot.callbackQuery('rules', guarded((ctx, user) => showRules(ctx, user, false)));
+  bot.callbackQuery('faq', guarded((ctx, user, lang) => show(ctx, t(lang, 'faq'), backKb(lang))));
   bot.callbackQuery('help', guarded((ctx, user, lang) => show(ctx, helpText(lang), backKb(lang))));
 
   // ---------- level choice ----------
   bot.callbackQuery('lvl', guarded(async (ctx, user, lang) => {
     const cd = await seats.cooldownDays(env, user.user_id);
     if (cd) return show(ctx, t(lang, 'cooldown', { days: cd }), backKb(lang));
-    return show(ctx, t(lang, 'pick_level'), levelKb('lvl'));
+    return show(ctx, t(lang, 'pick_level'), levelKb('lvl', lang));
   }));
 
   bot.callbackQuery(/^lvl:(A2|B1|B2C1)$/, guarded(async (ctx, user, lang) => {
@@ -158,7 +234,7 @@ export function registerPrivate(bot, env) {
     if (wait > 0) {
       return show(ctx, t(lang, 'change_wait', { days: Math.ceil(wait / 86400) }), backKb(lang));
     }
-    return show(ctx, t(lang, 'pick_new_level'), levelKb('chg'));
+    return show(ctx, t(lang, 'pick_new_level'), levelKb('chg', lang));
   }));
 
   bot.callbackQuery(/^chg:(A2|B1|B2C1)$/, guarded(async (ctx, user, lang) => {
@@ -170,8 +246,7 @@ export function registerPrivate(bot, env) {
 
     await seats.cancelUserSeat(bot, env, user.user_id);
     await db.updateUser(env.DB, user.user_id, { level, last_level_change: seats.nowSec() });
-    // the old level may now have a free seat
-    seats.fillSeats(bot, env, user.level).catch((e) => console.error(e));
+    seats.fillSeats(bot, env, user.level).catch((e) => console.error(e));   // old seat → next in queue
     const res = await seats.requestSeat(bot, env, user.user_id, level);
     if (res.status === 'invited' || res.status === 'queued') {
       await ctx.reply(t(lang, 'level_changed', { level: levelLabel(level) })).catch(() => {});
@@ -179,14 +254,43 @@ export function registerPrivate(bot, env) {
     return reportSeatResult(ctx, lang, res);
   }));
 
-  // ---------- queue / streak / leaderboard / reminders ----------
+  // ---------- queue / invite status, leave ----------
   bot.callbackQuery('qpos', guarded(async (ctx, user, lang) => {
     const q = await db.getQueueRow(env.DB, user.user_id);
-    if (!q) return show(ctx, t(lang, 'queue_none'), backKb(lang));
-    const pos = await db.queuePosition(env.DB, user.user_id);
-    return show(ctx, t(lang, 'already_queued', { level: levelLabel(q.level), pos }), backKb(lang));
+    if (q) {
+      const pos = await db.queuePosition(env.DB, user.user_id);
+      return show(ctx, t(lang, 'already_queued', { level: levelLabel(q.level), pos }), queueKb(lang));
+    }
+    const invs = await db.getActiveInvitesForUser(env.DB, user.user_id);
+    if (invs.length) {
+      const kb = new InlineKeyboard()
+        .text(t(lang, 'b_resend'), 'inv:again').text(t(lang, 'b_cancel_invite'), 'inv:cancel').row()
+        .text(t(lang, 'b_back'), 'menu');
+      return show(ctx, t(lang, 'invite_active', { level: levelLabel(invs[0].level) }), kb);
+    }
+    return show(ctx, t(lang, 'queue_none'), backKb(lang));
   }));
 
+  bot.callbackQuery('qleave', guarded(async (ctx, user, lang) => {
+    const q = await db.getQueueRow(env.DB, user.user_id);
+    if (!q) return show(ctx, t(lang, 'queue_none'), backKb(lang));
+    await seats.releaseWaiting(bot, env, user.user_id);
+    return showMenu(ctx, { ...user, level: null }, t(lang, 'left_queue'));
+  }));
+
+  bot.callbackQuery('inv:again', guarded(async (ctx, user, lang) => {
+    const invs = await db.getActiveInvitesForUser(env.DB, user.user_id);
+    if (!invs.length) return show(ctx, t(lang, 'queue_none'), backKb(lang));
+    await seats.sendInvite(bot, env, user.user_id, invs[0].level, invs[0].link);
+    return show(ctx, t(lang, 'invite_sent'), backKb(lang));
+  }));
+
+  bot.callbackQuery('inv:cancel', guarded(async (ctx, user, lang) => {
+    await seats.releaseWaiting(bot, env, user.user_id);
+    return showMenu(ctx, { ...user, level: null }, t(lang, 'invite_cancelled'));
+  }));
+
+  // ---------- streak / leaderboard / reminders ----------
   async function groupStats(userId) {
     const groups = await db.getUserGroups(env.DB, userId);
     if (!groups.length) return null;
@@ -216,28 +320,11 @@ export function registerPrivate(bot, env) {
     return show(ctx, `${t(lang, 'lb_title')} (${levelLabel(s.g.level)})\n${t(lang, 'lb_hint')}\n\n${lines.join('\n')}`, backKb(lang));
   }));
 
-  bot.callbackQuery('rem', guarded(async (ctx, user) => {
+  bot.callbackQuery('rem', guarded(async (ctx, user, lang) => {
     const reminders = user.reminders ? 0 : 1;
     await db.updateUser(env.DB, user.user_id, { reminders });
-    return showMenu(ctx, { ...user, reminders });
+    return showMenu(ctx, { ...user, reminders }, t(lang, reminders ? 'rem_on' : 'rem_off'));
   }));
-
-  // ---------- /prompt (works everywhere) ----------
-  bot.command('prompt', async (ctx) => {
-    if (!ctx.from) return;
-    const u = await db.getUser(env.DB, ctx.from.id);
-    const isPrivate = ctx.chat.type === 'private';
-    const lang = u?.lang || (isPrivate ? 'en' : 'de');
-    if (isPrivate) return sendPrompt(ctx.api, ctx.chat.id, lang);
-    try {
-      await sendPrompt(ctx.api, ctx.from.id, lang);
-      await ctx.reply(t(lang, 'prompt_dm_ok'));
-    } catch {
-      await ctx.reply(t(lang, 'prompt_dm_fail', { bot: ctx.me.username }));
-    }
-  });
-
-  bot.callbackQuery('prompt', guarded((ctx, user, lang) => sendPrompt(ctx.api, ctx.from.id, lang)));
 
   // ---------- contact admin (support inbox) ----------
   async function askSupport(ctx, user, lang) {
@@ -251,43 +338,67 @@ export function registerPrivate(bot, env) {
     if (user) return askSupport(ctx, user, user.lang);
   });
   bot.callbackQuery('sup', guarded(askSupport));
-  bot.callbackQuery('sup:cancel', guarded(async (ctx, user) => {
+  bot.callbackQuery('sup:cancel', guarded(async (ctx, user, lang) => {
     await db.delState(env.DB, 0, `support_${user.user_id}`);
-    return showMenu(ctx, user);
+    return showMenu(ctx, user, t(lang, 'cancelled'));
   }));
 
   async function deliverSupport(ctx, user, lang, text) {
     await db.delState(env.DB, 0, `support_${user.user_id}`);
     const recent = await db.countRecentSupport(env.DB, user.user_id, seats.nowSec() - 3600);
-    if (recent >= 5) return ctx.reply(t(lang, 'sup_limit'), { reply_markup: backKb(lang) });
+    if (recent >= 5) return show(ctx, t(lang, 'sup_limit'), backKb(lang));
 
     const body = text.slice(0, 3500);
     const id = await db.addSupportMessage(env.DB, user, body, seats.nowSec());
-    await ctx.reply(t(lang, 'sup_sent'), { reply_markup: backKb(lang) });
 
     const who = `${user.first_name || ''} ${user.username ? '@' + user.username : ''}`.trim() || 'user';
-    const kb = new InlineKeyboard()
-      .text('💬 Reply', `a:rp:${id}`).text('✅ Done', `a:dn:${id}`);
+    const kb = new InlineKeyboard().text('💬 Reply', `a:rp:${id}`).text('✅ Done', `a:dn:${id}`);
+    let delivered = 0;
     for (const adminId of seats.adminIds(env)) {
       try {
         await bot.api.sendMessage(adminId,
           `📩 New message #${id}\nFrom: ${who} (ID ${user.user_id}, ${lang})\n\n${body}`, { reply_markup: kb });
-      } catch (e) { console.error('support notify failed', e); }
+        delivered++;
+      } catch (e) { console.error('support notify failed for', adminId, e?.description || e); }
     }
+    if (!delivered) console.error('support: no admin could be notified – check ADMIN_ID and that the admin pressed Start');
+
+    return show(ctx, t(lang, 'sup_sent'), backKb(lang));
   }
 
-  // text in private chat: admin reply -> support message -> menu
-  bot.chatType('private').on('message:text', async (ctx) => {
-    const text = ctx.message.text;
+  // ---------- admin: backup ----------
+  async function doBackup(ctx) {
+    const { sql, counts, total, stamp } = await buildBackupSql(env.DB);
+    const caption = `💾 Backup ${stamp.slice(0, 10)} · ${total} rows\nRestore: npx wrangler d1 execute reportbot --remote --file=<this file>`;
+    await ctx.replyWithDocument(backupFile(sql, stamp), { caption });
+    const detail = Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${k}: ${n}`).join(' · ');
+    await ctx.reply(`✅ Backup created: ${total} rows.\n${detail || 'database is empty'}`);
+  }
 
-    if (isAdmin(ctx.from.id) && !text.startsWith('/')) {
+  bot.chatType('private').command('backup', async (ctx) => {
+    if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
+    return doBackup(ctx);
+  });
+
+  bot.chatType('private').command('panel', async (ctx) => {
+    if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
+    return showAdminMenu(ctx);
+  });
+
+  // ---------- private text: admin reply / broadcast text / support message ----------
+  bot.chatType('private').on('message:text', async (ctx, next) => {
+    const text = ctx.message.text;
+    if (text.startsWith('/')) return next();   // let command handlers (registered later) run
+
+    if (isAdmin(ctx.from.id)) {
+      // 1) reply to a support message
       const st = await db.getState(env.DB, 0, `reply_${ctx.from.id}`);
       if (st) {
         const [msgId, ts] = st.split(':').map(Number);
         await db.delState(env.DB, 0, `reply_${ctx.from.id}`);
         if (seats.nowSec() - ts < REPLY_WINDOW) {
           const msg = await db.getSupportMessage(env.DB, msgId);
-          if (!msg) return ctx.reply('Message not found.');
+          if (!msg) return ctx.reply('❌ Message not found.');
           const lang = await db.getLang(env.DB, msg.user_id);
           const kb = new InlineKeyboard().text(t(lang, 'b_reply'), 'sup');
           try {
@@ -300,30 +411,42 @@ export function registerPrivate(bot, env) {
           }
         }
       }
+
+      // 2) broadcast text
+      const bc = await db.getState(env.DB, 0, `bcast_${ctx.from.id}`);
+      if (bc) {
+        await db.delState(env.DB, 0, `bcast_${ctx.from.id}`);
+        if (seats.nowSec() - Number(bc) < BCAST_WINDOW) {
+          await db.setState(env.DB, 0, `bcdraft_${ctx.from.id}`, text.slice(0, 3500));
+          const n = await db.countUsers(env.DB);
+          const kb = new InlineKeyboard()
+            .text(`✅ Send to ${n} users`, 'a:bcy').text('✖️ Cancel', 'a:bcx');
+          return ctx.reply(`📢 Preview:\n\n${text.slice(0, 3500)}\n\nSend this to all ${n} users of the bot?`, { reply_markup: kb });
+        }
+      }
     }
 
     const user = await gate(ctx);
     if (!user) return;
 
-    if (!text.startsWith('/')) {
-      const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
-      if (since && seats.nowSec() - since < SUPPORT_WINDOW) {
-        return deliverSupport(ctx, user, user.lang, text);
-      }
+    const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
+    if (since && seats.nowSec() - since < SUPPORT_WINDOW) {
+      return deliverSupport(ctx, user, user.lang, text);
     }
     return showMenu(ctx, user);
   });
 
   // ======================= ADMIN PANEL (English) =======================
-  async function showAdminMenu(ctx) {
+  async function showAdminMenu(ctx, note = '') {
     const open = await db.countOpenSupport(env.DB);
     const kb = new InlineKeyboard()
-      .text(`📥 Inbox (${open})`, 'a:inb').row()
+      .text(`📥 Inbox (${open})`, 'a:inb').text('📢 Broadcast', 'a:bc').row()
       .text('📊 Summary', 'a:sum').text('👥 Groups', 'a:grp').row()
       .text('✏️ Character limit', 'a:lim').text('🟡 Excuse member', 'a:exc').row()
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
+      .text('💾 Backup', 'a:bk').row()
       .text('⬅️ Back', 'menu');
-    return show(ctx, '🛠 Admin panel', kb);
+    return show(ctx, withNote(note, '🛠 Admin panel'), kb);
   }
 
   const aBack = () => new InlineKeyboard().text('⬅️ Admin panel', 'a:menu');
@@ -331,10 +454,39 @@ export function registerPrivate(bot, env) {
 
   bot.callbackQuery(/^a:/, async (ctx) => {
     await ctx.answerCallbackQuery().catch(() => {});
-    if (ctx.chat?.type !== 'private' || !isAdmin(ctx.from.id)) return;
+    if (ctx.chat?.type !== 'private') return;
+    if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
     const [, act, a, b, c] = ctx.callbackQuery.data.split(':');
 
     if (act === 'menu') return showAdminMenu(ctx);
+
+    // ---- backup ----
+    if (act === 'bk') {
+      await doBackup(ctx);
+      return;
+    }
+
+    // ---- broadcast ----
+    if (act === 'bc') {
+      await db.setState(env.DB, 0, `bcast_${ctx.from.id}`, String(seats.nowSec()));
+      const n = await db.countUsers(env.DB);
+      return show(ctx, `📢 Write the message for all ${n} users now (plain text).`,
+        new InlineKeyboard().text('✖️ Cancel', 'a:bcx'));
+    }
+    if (act === 'bcx') {
+      await db.delState(env.DB, 0, `bcast_${ctx.from.id}`);
+      await db.delState(env.DB, 0, `bcdraft_${ctx.from.id}`);
+      return showAdminMenu(ctx, '✖️ Broadcast cancelled.');
+    }
+    if (act === 'bcy') {
+      const draft = await db.getState(env.DB, 0, `bcdraft_${ctx.from.id}`);
+      if (!draft) return showAdminMenu(ctx, '❌ Nothing to send (the draft expired).');
+      await db.delState(env.DB, 0, `bcdraft_${ctx.from.id}`);
+      const n = await db.countUsers(env.DB);
+      const id = await db.createBroadcast(env.DB, draft, ctx.from.id, n);
+      return showAdminMenu(ctx,
+        `✅ Broadcast #${id} queued for ${n} users.\nDelivery: about 35 users per minute. I will message you when it is finished.`);
+    }
 
     // ---- support inbox ----
     if (act === 'inb') {
@@ -350,7 +502,7 @@ export function registerPrivate(bot, env) {
 
     if (act === 'in' || act === 'rp' || act === 'dn') {
       const msg = await db.getSupportMessage(env.DB, Number(a));
-      if (!msg) return show(ctx, 'Message not found.', aBack());
+      if (!msg) return show(ctx, '❌ Message not found.', aBack());
       if (act === 'dn') {
         await db.setSupportStatus(env.DB, msg.id, 'done');
         return show(ctx, `✅ #${msg.id} marked as done.`, new InlineKeyboard().text('📥 Inbox', 'a:inb'));
@@ -369,7 +521,7 @@ export function registerPrivate(bot, env) {
 
     if (act === 'rc') {
       await db.delState(env.DB, 0, `reply_${ctx.from.id}`);
-      return show(ctx, 'Cancelled.', new InlineKeyboard().text('📥 Inbox', 'a:inb'));
+      return show(ctx, '✖️ Cancelled.', new InlineKeyboard().text('📥 Inbox', 'a:inb'));
     }
 
     if (act === 'sum') return show(ctx, await seats.buildSummary(bot, env), aBack());
@@ -385,10 +537,9 @@ export function registerPrivate(bot, env) {
     if (act === 'ref') {
       await seats.expireInvites(bot, env);
       for (const l of Object.keys(LEVELS)) await seats.fillSeats(bot, env, l);
-      return show(ctx, '🔁 Done.', aBack());
+      return showAdminMenu(ctx, '✅ Links expired and seats refilled.');
     }
 
-    // ---- character limit ----
     // ---- missed-day limit ----
     if (act === 'miss') {
       const groups = (await db.getAllLevelGroups(env.DB)).filter((g) => g.level !== seats.EXCL);
@@ -408,11 +559,13 @@ export function registerPrivate(bot, env) {
       if (cur > 0) kb.text('−1', `a:mm:${chatId}:${cur - 1}`);
       if (cur < 15) kb.text('+1', `a:mm:${chatId}:${cur + 1}`);
       kb.row().text('⬅️ Back', 'a:miss');
-      return show(ctx,
-        cur ? `Members are removed after ${cur} missed report days per month.\n${cur >= 3 ? `(Warnings at ${cur - 2} and ${cur - 1}. ` : '('}Excused days don't count.)`
-            : 'Missed-day kicks are OFF for this group.', kb);
+      const info = cur
+        ? `Members are removed after ${cur} missed report days per month.\n${cur >= 3 ? `(Warnings at ${cur - 2} and ${cur - 1}. ` : '('}Excused days don't count.)`
+        : 'Missed-day kicks are OFF for this group.';
+      return show(ctx, (act === 'mm' ? '✅ Saved.\n\n' : '') + info, kb);
     }
 
+    // ---- character limit / excuse: pick a group ----
     if (act === 'lim' || act === 'exc') {
       const groups = await db.getAllLevelGroups(env.DB);
       if (!groups.length) return show(ctx, 'No level groups yet.', aBack());
@@ -429,7 +582,7 @@ export function registerPrivate(bot, env) {
       const kb = new InlineKeyboard();
       for (const d of [-100, -50, 50, 100]) kb.text(`${d > 0 ? '+' : ''}${d}`, `a:lm:${chatId}:${cur + d}`);
       kb.row().text('⬅️ Back', 'a:lim');
-      return show(ctx, `Minimum report length: ${cur} characters`, kb);
+      return show(ctx, `${act === 'lm' ? '✅ Saved.\n\n' : ''}Minimum report length: ${cur} characters`, kb);
     }
 
     // ---- excuse ----
@@ -457,7 +610,16 @@ export function registerPrivate(bot, env) {
     if (act === 'ed') {
       const date = DateTime.fromISO(logic.todayTehran()).minus({ days: Number(c) }).toISODate();
       await db.addExcuse(env.DB, Number(a), Number(b), date);
-      return show(ctx, `🟡 Excused user ${b} for ${date}.`, new InlineKeyboard().text('⬅️ Admin panel', 'a:menu'));
+      return show(ctx, `🟡 Excused user ${b} for ${date}. ✅`, new InlineKeyboard().text('⬅️ Admin panel', 'a:menu'));
     }
   });
+
+  // Last-resort handler for private text that nothing else handled (e.g. unknown commands).
+  // index.js registers it AFTER all commands.
+  return {
+    fallback: async (ctx) => {
+      const user = await gate(ctx);
+      if (user) return showMenu(ctx, user);
+    },
+  };
 }

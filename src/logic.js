@@ -36,12 +36,15 @@ export function classifyMessage(text, limit = 300) {
  * @returns {string} - SHA256 hash
  */
 export function textHash(text) {
+  // Unicode-aware: keep letters/digits of every language (ä ö ü ß, Persian …), drop punctuation
   const normalized = text
+    .normalize('NFC')
     .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
     .replace(/\s+/g, ' ')
-    .replace(/[^\w\s]/g, '')
     .trim();
-  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  // the "u" prefix marks hashes of this version (older ones were ASCII-only, see rehashTick)
+  return 'u' + crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
 /**
@@ -78,13 +81,11 @@ export function isVeteran(joinedAt, today) {
  * @param {Object[]} excuses - array of {user_id, date}
  * @returns {string} - "🟢" | "🟡" | "🔴"
  */
-export function dayStatus(userId, date, reports, excuses) {
-  if (reports.some(r => r.user_id === userId && r.date === date)) {
-    return '🟢';
-  }
-  if (excuses.some(e => e.user_id === userId && e.date === date)) {
-    return '🟡';
-  }
+export function dayStatus(userId, date, reports, excuses, joinedAt = null, liveToday = null) {
+  if (joinedAt && date < joinedAt) return '⚪️';          // member was not in the group yet
+  if (reports.some(r => r.user_id === userId && r.date === date)) return '🟢';
+  if (excuses.some(e => e.user_id === userId && e.date === date)) return '🟡';
+  if (liveToday && date === liveToday) return '⭕️';      // today, still open
   return '🔴';
 }
 
@@ -96,10 +97,10 @@ export function dayStatus(userId, date, reports, excuses) {
  * @param {string} today
  * @returns {Object[]} - array of {username, veteran, days, score}
  */
-export function buildGrid(members, reports, excuses, today) {
+export function buildGrid(members, reports, excuses, today, liveToday = todayTehran()) {
   const dates = lastDays(today);
   const rows = members.map(m => {
-    const days = dates.map(d => dayStatus(m.user_id, d, reports, excuses));
+    const days = dates.map(d => dayStatus(m.user_id, d, reports, excuses, m.joined_at, liveToday));
     const score = days.filter(s => s === '🟢').length;
     return {
       username: m.username,
@@ -140,7 +141,7 @@ export function formatReport(rows, today) {
     text += `${badge} ${row.username}\n   ${grid}\n`;
   }
   
-  text += '\n🟢 Report | 🟡 Excused | 🔴 Missed';
+  text += '\n🟢 Report | 🟡 Excused | 🔴 Missed\n⭕️ Pending (today) | ⚪️ Not in group yet';
   
   return text;
 }
@@ -203,4 +204,17 @@ export function streakFor(userId, reports, excuses, today) {
   const r = reports.filter((x) => x.user_id === userId).map((x) => x.date);
   const e = excuses.filter((x) => x.user_id === userId).map((x) => x.date);
   return { streak: currentStreak(r, e, today), week: weekScore(r, today) };
+}
+
+/** Splits a long text at line breaks into parts of at most `max` characters (Telegram limit is 4096). */
+export function splitMessage(text, max = 4000) {
+  if (text.length <= max) return [text];
+  const parts = [];
+  let cur = '';
+  for (const line of text.split('\n')) {
+    if (cur && (cur.length + line.length + 1) > max) { parts.push(cur); cur = ''; }
+    cur += (cur ? '\n' : '') + line.slice(0, max);
+  }
+  if (cur) parts.push(cur);
+  return parts;
 }
