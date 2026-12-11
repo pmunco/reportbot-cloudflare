@@ -404,23 +404,21 @@ export default {
   async scheduled(event, env) {
     await ensureSchema(env.DB);
     const bot = seats.cronBot(Bot, env);
-    try {
-      if (event.cron === '30 20 * * *') {          // 00:00 Tehran
-        await postDailyReport(bot, env.DB);
-        await postDailyThemes(bot, env);
-        await seats.enforceMissedDays(bot, env);
-        await cleanup(env.DB);
-        await seats.sendAdminSummary(bot, env);
-      } else if (event.cron === '* * * * *') {     // every minute
-        await seats.expireInvites(bot, env);
-        for (const l of Object.keys(seats.LEVELS)) await seats.fillSeats(bot, env, l);
-        await seats.broadcastTick(bot, env);
-        await seats.rehashTick(env);
-      } else if (event.cron === '30 16 * * *') {   // 20:00 Tehran
-        await seats.sendReminders(bot, env);
+    if (event.cron === '30 20 * * *') {          // 00:00 Tehran
+      try { await postDailyReport(bot, env.DB); } catch (e) { console.error('postDailyReport failed', e); }
+      try { await postDailyThemes(bot, env); } catch (e) { console.error('postDailyThemes failed', e); }
+      try { await seats.enforceMissedDays(bot, env); } catch (e) { console.error('enforceMissedDays failed', e); }
+      try { await cleanup(env.DB); } catch (e) { console.error('cleanup failed', e); }
+      try { await seats.sendAdminSummary(bot, env); } catch (e) { console.error('sendAdminSummary failed', e); }
+    } else if (event.cron === '* * * * *') {     // every minute
+      try { await seats.expireInvites(bot, env); } catch (e) { console.error('expireInvites failed', e); }
+      for (const l of Object.keys(seats.LEVELS)) {
+        try { await seats.fillSeats(bot, env, l); } catch (e) { console.error(`fillSeats ${l} failed`, e); }
       }
-    } catch (e) {
-      console.error('scheduled failed', event.cron, e);
+      try { await seats.broadcastTick(bot, env); } catch (e) { console.error('broadcastTick failed', e); }
+      try { await seats.rehashTick(env); } catch (e) { console.error('rehashTick failed', e); }
+    } else if (event.cron === '30 16 * * *') {   // 20:00 Tehran
+      try { await seats.sendReminders(bot, env); } catch (e) { console.error('sendReminders failed', e); }
     }
   },
 };

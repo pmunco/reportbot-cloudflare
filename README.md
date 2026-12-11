@@ -27,7 +27,9 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 
 ### AI-Assisted Daily Reports (v2)
 - **Private chat workflow**: Tap **«Write report»**, send your draft (any language, up to 3500 chars), the AI revises it into clean, natural German tailored to your level (A2 / B1 / B2–C1), shows an interactive preview with **Confirm / Revise with instructions / Edit draft / Discard** buttons.
-- **Multi-provider AI cascade** with automatic failover: **Groq → OpenRouter → Gemini → Nvidia → Cloudflare Workers AI → Dahl → TokenRouter → TokenHarbor**.
+- **Multi-provider AI cascade** with automatic failover:
+  - **Reports & Translation**: **Claude → Nvidia → Gemini → OpenRouter** (configurable via `AI_PROVIDER_ORDER`)
+  - **FAQ & Channel**: **Groq → Cloudflare Workers AI** (configurable via `AI_FAQ_PROVIDER_ORDER`)
 - **Gated publishing**: Before posting, eligible users (≥7-day streak or admin) answer a **4-option vocabulary quiz** from admin-approved words. Wrong answers show the correct answer but **do not block** report submission.
 - **Duplicate detection**: SHA-256 hash over the last 30 days of reports (all members).
 - **Theme bonus**: Daily writing themes generated at midnight Tehran per level group. Reports aligned with the theme earn **+10 bonus points** (stored in `reports.theme_bonus`).
@@ -265,23 +267,45 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 | Rules text | `src/i18n.js` → `rules` | draft |
 | AI prompt | `src/i18n.js` → `aiPrompt` | German Conversation Maker |
 | Report retention | `RETENTION_DAYS` in `src/index.js` | 120 days |
-| AI provider order | secret `AI_PROVIDER_ORDER` | groq,openrouter,gemini,nvidia,cloudflare,dahl,tokenrouter,tokenharbor |
+| AI provider order (reports/translation) | secret `AI_PROVIDER_ORDER` | anthropic,nvidia,gemini,openrouter |
+| AI provider order (FAQ/channel) | secret `AI_FAQ_PROVIDER_ORDER` | groq,cloudflare |
 | AI timeout (ms) | secret `AI_TIMEOUT_MS` | 25000 |
 
 ### AI Provider API Keys (secrets)
 
-At least **one** of these must be set for the AI cascade to work. The bot tries them in order (see `AI_PROVIDER_ORDER`):
+The bot uses **two separate provider cascades** for different use cases:
+
+#### Reports & Translation Cascade (via `AI_PROVIDER_ORDER`)
+At least **one** of these must be set. The bot tries them in order:
 
 | Secret | Provider | Example Model |
 |---|---|---|
-| `GROQ_API_KEY` | Groq | `openai/gpt-oss-20b` |
-| `OPENROUTER_API_KEY` | OpenRouter | `openai/gpt-oss-20b:free` |
-| `GEMINI_API_KEY` | Google Gemini | `gemini-2.5-flash-lite` |
+| `ANTHROPIC_API_KEY` | Anthropic Claude | `claude-3-5-sonnet-20241022` |
 | `NVIDIA_API_KEY` | NVIDIA | `meta/llama-3.3-70b-instruct` |
+| `GEMINI_API_KEY` | Google Gemini | `gemini-2.5-flash-lite` |
+| `OPENROUTER_API_KEY` | OpenRouter | `openai/gpt-oss-20b:free` |
+
+#### FAQ & Channel Announcements Cascade (via `AI_FAQ_PROVIDER_ORDER`)
+| Secret | Provider | Example Model |
+|---|---|---|
+| `GROQ_API_KEY` | Groq | `openai/gpt-oss-20b` |
 | *(native)* | Cloudflare Workers AI | `@cf/meta/llama-3.1-8b-instruct` |
+
+#### Legacy / Additional Providers (configurable via `AI_PROVIDER_ORDER`)
+| Secret | Provider | Example Model |
+|---|---|---|
 | `DAHL_API_KEY` | Dahl | `MiniMaxAI/MiniMax-M2.7` |
 | `TOKENROUTER_API_KEY` | TokenRouter | `openai/gpt-oss-20b` |
 | `TOKENHARBOR_API_KEY` | TokenHarbor | `openai/gpt-oss-20b` |
+
+**To add a secret:**
+```bash
+npx wrangler secret put ANTHROPIC_API_KEY
+# paste your key when prompted
+npx wrangler deploy
+```
+
+> Cloudflare Workers AI requires no API key — it uses the `AI` binding (enabled in `wrangler.toml` with `compatibility_flags = ["nodejs_compat"]`).
 
 **To add a secret:**
 ```bash
@@ -320,7 +344,7 @@ npx wrangler deploy
     ├── schema.js        Tables are created automatically at startup (generated from schema.sql)
     ├── replace.js       "Newest answer replaces the old one" helper
     ├── backup.js        Database backup as a restorable .sql file
-    ├── ai.js            Multi-provider AI cascade (Groq → OpenRouter → Gemini → Nvidia → Cloudflare → Dahl → TokenRouter → TokenHarbor)
+    ├── ai.js            Multi-provider AI cascade (Reports: Claude → Nvidia → Gemini → OpenRouter | FAQ/Channel: Groq → Cloudflare)
     └── learning.js      AI report workflow, draft management, quizzes, themes, dictionary
 ```
 
@@ -355,7 +379,9 @@ npx wrangler deploy
 
 ### v2 (AI-Assisted Reports & Vocabulary Quizzes)
 - **Private AI report workflow**: `/report` or "Write report" button → draft → AI revision → interactive preview (Confirm / Revise / Edit / Discard) → quiz gate → group posting
-- **Multi-provider AI cascade**: Groq → OpenRouter → Gemini → Nvidia → Cloudflare Workers AI → Dahl → TokenRouter → TokenHarbor with timeout handling & JSON extraction
+- **Multi-provider AI cascade**: 
+  - **Reports & Translation**: Claude → Nvidia → Gemini → OpenRouter (timeout handling & JSON extraction)
+  - **FAQ & Channel**: Groq → Cloudflare Workers AI
 - **Vocabulary system**: `/dictionary <word>` or reply with `/dictionary` → AI translates to fa/en/de + distractors → admin approval → 4-option quizzes
 - **Daily themes**: Cron at midnight Tehran generates level-tailored themes; theme-aligned reports earn **+10 bonus points**
 - **Quiz gating**: Eligible users (≥7-day streak or admin) answer quiz before publishing; wrong answers show correct answer but don't block submission

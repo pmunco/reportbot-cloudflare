@@ -110,10 +110,12 @@ export function buildGrid(members, reports, excuses, today, liveToday = todayTeh
     };
   });
   
-  // Sort by score desc, then username asc
+  // Sort by score desc, then username asc (with null fallback)
   rows.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.username.localeCompare(b.username);
+    const unameA = a.username || a.first_name || a.user_id || '';
+    const unameB = b.username || b.first_name || b.user_id || '';
+    return unameA.localeCompare(unameB);
   });
   
   return rows;
