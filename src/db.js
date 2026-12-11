@@ -695,3 +695,18 @@ export async function clearGroqChatHistory(db, userId) {
   const key = `groq_chat_${userId}`;
   await db.delState(db, 0, key);
 }
+
+// ==================== Custom Rules (v2.1) ====================
+
+export async function getCustomRules(db) {
+  const existing = await db.getState(db, 0, 'custom_rules');
+  return existing ? JSON.parse(existing) : null;
+}
+
+export async function setCustomRules(db, rules) {
+  await db.setState(db, 0, 'custom_rules', JSON.stringify(rules));
+}
+
+export async function resetCustomRules(db) {
+  await db.delState(db, 0, 'custom_rules');
+}

@@ -4,7 +4,7 @@ import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import * as ai from './ai.js';
-import { t, helpText, LANGS, aiPrompt } from './i18n.js';
+import { t, helpText, LANGS, aiPrompt, getDefaultRules } from './i18n.js';
 import { replaceMessage } from './replace.js';
 import { buildBackupSql, backupFile } from './backup.js';
 
@@ -54,11 +54,14 @@ export function registerPrivate(bot, env, learning) {
     return show(ctx, t('en', 'pick_lang'), kb);
   }
 
-  function showRules(ctx, user, withAccept, note = '') {
+  async function showRules(ctx, user, withAccept, note = '') {
     const kb = new InlineKeyboard();
     if (withAccept) kb.text(t(user.lang, 'rules_btn'), 'rules:ok');
     else kb.text(t(user.lang, 'b_back'), 'menu');
-    return show(ctx, withNote(note, t(user.lang, 'rules')), kb);
+    // Check for custom rules first
+    const customRules = await db.getCustomRules(env.DB);
+    const rulesText = customRules?.[user.lang] || t(user.lang, 'rules');
+    return show(ctx, withNote(note, rulesText), kb);
   }
 
   function showMenu(ctx, user, note = '') {
@@ -90,14 +93,14 @@ export function registerPrivate(bot, env, learning) {
     }
   }
 
-  // Returns the user when language + channel + rules are done, otherwise starts onboarding and returns null
+  // Returns the user when language + rules + channel are done, otherwise starts onboarding and returns null
   async function gate(ctx) {
     const user = await getUser(ctx);
     if (!user.lang) { await showLang(ctx); return null; }
-    // Check channel membership
+    if (!user.rules_ok) { await showRules(ctx, user, true); return null; }
+    // Check channel membership (after rules)
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) { await showChannelJoin(ctx, user); return null; }
-    if (!user.rules_ok) { await showRules(ctx, user, true); return null; }
     return user;
   }
 
@@ -202,9 +205,9 @@ export function registerPrivate(bot, env, learning) {
   bot.chatType('private').command('start', async (ctx) => {
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
+    if (!user.rules_ok) return showRules(ctx, user, true);
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) return showChannelJoin(ctx, user);
-    if (!user.rules_ok) return showRules(ctx, user, true);
     return showMenu(ctx, user);
   });
 
@@ -215,7 +218,8 @@ export function registerPrivate(bot, env, learning) {
     await db.updateUser(env.DB, ctx.from.id, { lang });
     const user = await db.getUser(env.DB, ctx.from.id);
     const note = t(lang, 'lang_set');
-    // Check channel membership after language selection
+    if (!user.rules_ok) return showRules(ctx, user, true, note);
+    // Check channel membership after rules
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) return showChannelJoin(ctx, user, note);
     if (!user.rules_ok) return showRules(ctx, user, true, note);
@@ -588,6 +592,36 @@ export function registerPrivate(bot, env, learning) {
           }
         }
       }
+
+      // 6) Rules editing
+      const rulesEdit = await db.getState(env.DB, 0, `rules_edit_${ctx.from.id}`);
+      if (rulesEdit) {
+        await db.delState(env.DB, 0, `rules_edit_${ctx.from.id}`);
+        const lang = rulesEdit;
+        const customRules = await db.getCustomRules(env.DB) || {};
+        customRules[lang] = text.slice(0, 5000);
+        await db.setCustomRules(env.DB, customRules);
+        return ctx.reply(t('en', 'rules_edit_saved', { lang }), { reply_markup: new InlineKeyboard().text('✏️ Edit Rules', 'a:rules') });
+      }
+    }
+
+    // 7) Texts & Settings editor
+    const textsEdit = await db.getState(env.DB, 0, `texts_edit_${ctx.from.id}`);
+    if (textsEdit) {
+      await db.delState(env.DB, 0, `texts_edit_${ctx.from.id}`);
+      try {
+        const key = textsEdit;
+        let value;
+        if (key === 'custom_ai_prompt' || key === 'custom_channel_msgs') {
+          value = JSON.parse(text);
+        } else {
+          value = text.slice(0, 10000);
+        }
+        await db.setState(env.DB, 0, key, JSON.stringify(value));
+        return ctx.reply('✅ Saved!', { reply_markup: new InlineKeyboard().text('⚙️ Texts & Settings', 'a:texts') });
+      } catch (e) {
+        return ctx.reply(`❌ Invalid format: ${e.message}. Please try again.`);
+      }
     }
 
     const user = await gate(ctx);
@@ -627,17 +661,67 @@ export function registerPrivate(bot, env, learning) {
         // Call Groq
         const { response } = await ai.groqSupportChat(env, user.lang, userLevel, user.user_id, text, faq, channelMessages, history);
         
-        // Check for abuse
+        // Check for abuse (prompt injection, harmful content)
         const abuse = ai.detectAbuse(text, response);
+        // Check for off-topic
+        const offTopic = ai.detectOffTopic(text);
+        
+        let shouldNotifyAdmin = false;
+        let adminNote = '';
+        
         if (abuse.detected) {
           await db.logGroqAbuse(env.DB, user.user_id, text, response, abuse.reason);
-          await db.banGroqUser(env.DB, user.user_id);
+          shouldNotifyAdmin = true;
+          adminNote = `🚨 ABUSE DETECTED\nUser: ${user.user_id} (@${user.username || 'none'})\nReason: ${abuse.reason}\nUser msg: ${text.slice(0, 200)}\nBot response: ${response.slice(0, 200)}`;
+        }
+        
+        if (offTopic.detected) {
+          await db.logGroqAbuse(env.DB, user.user_id, text, response, 'off_topic: ' + offTopic.reason);
+          shouldNotifyAdmin = true;
+          adminNote = `📋 OFF-TOPIC DETECTED\nUser: ${user.user_id} (@${user.username || 'none'})\nReason: ${offTopic.reason}\nUser msg: ${text.slice(0, 200)}\nBot response: ${response.slice(0, 200)}`;
+        }
+        
+        if (shouldNotifyAdmin) {
+          // Notify admin for decision (don't auto-ban)
+          for (const adminId of seats.adminIds(env)) {
+            try {
+              const kb = new InlineKeyboard()
+                .text('🚫 Ban from AI', `a:ai:ban:${user.user_id}`)
+                .text('⚠️ Warn Only', `a:ai:warn:${user.user_id}`)
+                .row()
+                .text('✅ Dismiss', `a:ai:dismiss:${user.user_id}`);
+              await bot.api.sendMessage(adminId, adminNote, { reply_markup: kb });
+            } catch (e) { console.error('Admin notify failed', adminId, e); }
+          }
           
-          const kb = new InlineKeyboard()
-            .text(t(user.lang, 'b_contact_admin'), 'sup')
-            .row()
-            .text(t(user.lang, 'b_back'), 'menu');
-          return show(ctx, t(user.lang, 'ai_abuse_logged'), kb);
+          // Respond to user based on detection type
+          if (offTopic.detected) {
+            const kb = new InlineKeyboard()
+              .text(t(user.lang, 'b_contact_admin'), 'sup')
+              .text(t(user.lang, 'b_ai_support'), 'ai_support')
+              .row()
+              .text(t(user.lang, 'b_back'), 'menu');
+            return show(ctx, 
+              '🤔 این سوال خارج از حوزه ربات و یادگیری آلمانی به نظر می‌رسد.\n' +
+              'من فقط در مورد: گزارش‌نویسی، کویزها، تم‌ها، واژگان، سطوح، صف، دعوت‌ها، استریک، قوانین، و آموزش آلمانی می‌توانم کمک کنم.\n\n' +
+              'اگر سوالی در این موارد داری، با کمال میل پاسخ می‌دهم! 😊\n\n' +
+              'یا می‌توانی مستقیماً با ادمین تماس بگیری.',
+              kb
+            );
+          }
+          
+          if (abuse.detected) {
+            const kb = new InlineKeyboard()
+              .text(t(user.lang, 'b_contact_admin'), 'sup')
+              .row()
+              .text(t(user.lang, 'b_back'), 'menu');
+            return show(ctx, 
+              '⚠️ پیام شما حاوی محتوایی است که با سیاست‌های استفاده همخوانی ندارد.\n' +
+              'ادمین اطلاع یافت و تصمیم می‌گیرد.\n\n' +
+              'می‌توانی در صورت نیاز با ادمین تماس بگیری.',
+              kb
+            );
+          }
         }
         
         // Save to history
@@ -685,7 +769,8 @@ export function registerPrivate(bot, env, learning) {
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
       .text(`📚 Dictionary (${dictPending})`, 'a:dict').text(`🎯 Quiz limit: ${quizLimit}`, 'a:quiz').row()
       .text('📣 Announcements', 'a:ann').text('📋 FAQ/AI Logs', 'a:faq').row()
-      .text('💾 Backup', 'a:bk').row()
+      .text('✏️ Edit Rules', 'a:rules').text('⚙️ Texts & Settings', 'a:texts').row()
+      .text('🚀 Post Initial Msgs', 'a:initpost').text('💾 Backup', 'a:bk').row()
       .text('⬅️ Back', 'menu');
     return show(ctx, withNote(note, '🛠 Admin panel'), kb);
   }
@@ -997,6 +1082,20 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
       return show(ctx, text, aBack());
     }
 
+    if (act === 'initpost') {
+      await ctx.answerCallbackQuery('Posting initial messages...').catch(() => {});
+      try {
+        const result = await ai.postInitialChannelMessages(bot, env);
+        if (result.success) {
+          return showAdminMenu(ctx, `✅ ${result.message}`);
+        } else {
+          return showAdminMenu(ctx, `❌ Failed: ${result.message}`);
+        }
+      } catch (e) {
+        return showAdminMenu(ctx, `❌ Error: ${e.message}`);
+      }
+    }
+
     // ---- FAQ Management ----
     if (act === 'faq') {
       const faq = await db.getFAQ(env.DB);
@@ -1091,6 +1190,121 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
       const userId = Number(b);
       await db.unbanGroqUser(env.DB, userId);
       return showAdminMenu(ctx, `✅ User ${userId} unbanned from Groq.`);
+    }
+
+    // ---- AI Moderation Actions ----
+    if (act === 'ai' && a === 'ban') {
+      const userId = Number(b);
+      await db.banGroqUser(env.DB, userId);
+      return showAdminMenu(ctx, `🚫 User ${userId} banned from AI support.`);
+    }
+
+    if (act === 'ai' && a === 'warn') {
+      const userId = Number(b);
+      // Log the warning
+      await db.logGroqAbuse(env.DB, userId, '', '', 'admin_warn: User warned by admin');
+      // Try to notify user
+      try {
+        await bot.api.sendMessage(userId, '⚠️ You have been warned by admin for policy violation. Further violations may result in a ban from AI support.');
+      } catch {}
+      return showAdminMenu(ctx, `⚠️ User ${userId} warned.`);
+    }
+
+    if (act === 'ai' && a === 'dismiss') {
+      const userId = Number(b);
+      return showAdminMenu(ctx, `✅ Alert for user ${userId} dismissed.`);
+    }
+
+    // ---- Rules Editing ----
+    if (act === 'rules') {
+      const customRules = await db.getCustomRules(env.DB);
+      const kb = new InlineKeyboard()
+        .text(t('en', 'b_edit_rules'), 'a:rules:edit:fa')
+        .text(t('en', 'b_edit_rules') + ' (DE)', 'a:rules:edit:de')
+        .row()
+        .text(t('en', 'b_reset_rules'), 'a:rules:reset')
+        .row()
+        .text('⬅️ Admin panel', 'a:menu');
+      let text = '✏️ Rules Editor\n\n';
+      if (customRules) {
+        text += 'Custom rules are set. ';
+      } else {
+        text += 'Using default rules. ';
+      }
+      text += '\n\nChoose an action:';
+      return show(ctx, text, kb);
+    }
+
+    if (act === 'rules' && a === 'edit') {
+      const lang = b;
+      const customRules = await db.getCustomRules(env.DB);
+      const current = customRules?.[lang] || getDefaultRules(lang);
+      await db.setState(env.DB, 0, `rules_edit_${ctx.from.id}`, lang);
+      return show(ctx, `${t('en', 'rules_current', { lang })} \n\n${current}\n\n${t('en', 'rules_edit_prompt', { lang })}`, new InlineKeyboard().text('✖️ Cancel', 'a:rules'));
+    }
+
+    if (act === 'rules' && a === 'reset') {
+      const kb = new InlineKeyboard()
+        .text('✅ Yes, Reset', 'a:rules:reset:confirm')
+        .text('✖️ Cancel', 'a:rules')
+        .row();
+      return show(ctx, t('en', 'rules_reset_confirm'), kb);
+    }
+
+    if (act === 'rules' && a === 'reset' && b === 'confirm') {
+      await db.resetCustomRules(env.DB);
+      return showAdminMenu(ctx, t('en', 'rules_reset_done'));
+    }
+
+    // ---- Texts & Settings Editor ----
+    if (act === 'texts') {
+      const kb = new InlineKeyboard()
+        .text('📜 Rules', 'a:texts:rules')
+        .text('❓ FAQ', 'a:texts:faq')
+        .row()
+        .text('🤖 AI Prompt', 'a:texts:ai_prompt')
+        .text('📢 Channel Msgs', 'a:texts:channel')
+        .row()
+        .text('👋 Welcome Msg', 'a:texts:welcome')
+        .text('📋 Help Text', 'a:texts:help')
+        .row()
+        .text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, '⚙️ Texts & Settings Editor\n\nChoose a text to edit:', kb);
+    }
+
+    if (act === 'texts' && a === 'rules') {
+      return show(ctx, 'Redirecting to Rules Editor...', kb);
+      // Handled by rules section
+    }
+
+    if (act === 'texts' && a === 'faq') {
+      return show(ctx, 'Redirecting to FAQ Management...', kb);
+      // Handled by FAQ section
+    }
+
+    // Generic text editor for bot_state keys
+    const textKeys = {
+      ai_prompt: { key: 'custom_ai_prompt', label: '🤖 AI Prompt', parse: 'json' },
+      channel: { key: 'custom_channel_msgs', label: '📢 Channel Messages', parse: 'json' },
+      welcome: { key: 'custom_welcome', label: '👋 Welcome Message', parse: 'text' },
+      help: { key: 'custom_help', label: '📋 Help Text', parse: 'text' },
+    };
+
+    if (textKeys[a]) {
+      const cfg = textKeys[a];
+      const existing = await db.getState(env.DB, 0, cfg.key);
+      const current = existing ? (cfg.parse === 'json' ? JSON.stringify(JSON.parse(existing), null, 2) : existing) : 'Not set (using default)';
+      await db.setState(env.DB, 0, `texts_edit_${ctx.from.id}`, cfg.key);
+      const kb = new InlineKeyboard()
+        .text('🔄 Reset to Default', `a:texts:reset:${a}`)
+        .row()
+        .text('⬅️ Back', 'a:texts');
+      return show(ctx, `${cfg.label}\n\nCurrent value:\n${current}\n\nEnter new value (${cfg.parse === 'json' ? 'JSON format' : 'plain text'}):`, kb);
+    }
+
+    if (act === 'texts' && a === 'reset' && b && textKeys[b]) {
+      await db.delState(env.DB, 0, textKeys[b].key);
+      return showAdminMenu(ctx, `✅ ${textKeys[b].label} reset to default.`);
     }
   });
 

@@ -328,3 +328,86 @@ export function detectAbuse(userMessage, botResponse) {
   
   return { detected: false };
 }
+
+// Off-topic detection (questions not about bot/German learning)
+export function detectOffTopic(userMessage) {
+  const botRelatedKeywords = [
+    // Bot features
+    'report', 'گزارش', 'bericht', 'quiz', 'کویز', 'theme', 'تم', 'موضوع',
+    'dictionary', 'دیکشنری', 'واژه', 'vocabulary', 'word', 'کلمه',
+    'level', 'سطح', 'A2', 'B1', 'B2', 'C1', 'queue', 'صف', 'invite', 'دعوت',
+    'streak', 'استریک', 'leaderboard', 'لیدربورد', 'rang', 'reminder', 'یادآوری',
+    'rules', 'قوانین', 'faq', 'help', 'کمک', 'support', 'پشتیبانی', 'admin', 'ادمین',
+    'channel', 'کانال', 'announcement', 'اطلاعیه', 'bot', 'ربات',
+    // German learning
+    'german', 'deutsch', 'آلمانی', 'grammar', 'گرامر', 'vocabulary', 'wortschatz',
+    'sprechen', 'schreiben', 'sprechen', 'lernen', 'یادگیری', 'language', 'زبان',
+    // Commands
+    '/start', '/report', '/dictionary', '/status', '/flag', '/help', '/rules', '/faq',
+    '/prompt', '/support', '/id', '/panel', '/backup', '/addgroup', '/removegroup',
+    // UI elements
+    'button', 'دکمه', 'menu', 'منو', 'join', 'پیوستن', 'leave', 'ترک',
+    'confirm', 'تایید', 'cancel', 'لغو', 'edit', 'ویرایش', 'revise', 'بازنویسی'
+  ];
+  
+  const msgLower = userMessage.toLowerCase();
+  
+  // Check if message contains any bot-related keywords
+  const hasBotKeyword = botRelatedKeywords.some(keyword => 
+    msgLower.includes(keyword.toLowerCase())
+  );
+  
+  // Short messages without bot keywords are likely off-topic
+  // But allow greetings, thanks, etc.
+  const greetings = ['hi', 'hello', 'hey', 'سلام', 'درود', 'خوبی', 'چطوری', 'thanks', 'thank you', 'مرسی', 'ممنون'];
+  const isGreeting = greetings.some(g => msgLower.includes(g)) && userMessage.length < 50;
+  
+  if (isGreeting) return { detected: false };
+  
+  // If no bot-related keywords and not a greeting, likely off-topic
+  if (!hasBotKeyword && userMessage.length > 20) {
+    return { detected: true, reason: 'Message appears off-topic (no bot/German learning keywords detected)' };
+  }
+  
+  return { detected: false };
+}
+
+// ==================== Auto-post Initial Channel Messages (v2.1) ====================
+
+export async function postInitialChannelMessages(bot, env) {
+  const key = 'initial_posts_done';
+  const done = await db.getState(env.DB, 0, key);
+  if (done) return { success: true, message: 'Initial posts already done' };
+
+  try {
+    // 1. Intro message
+    const { text: introText } = await generateAnnouncement(env, 'intro');
+    await postToChannel(bot, env, introText);
+    await new Promise(r => setTimeout(r, 2000)); // Small delay between messages
+
+    // 2. Changelog v1.1-1.8
+    const changes = `v1.1: Tehran cron, hash fix, #Bericht fix, member registration, reply to every report
+v1.2: Level groups (A2/B1/B2C1), 10-seat cap, queue, 1h invite links, kick uninvited, onboarding, weekly level change, admin panel, streaks, leaderboard, reminders, Persian filter, auto-delete join/leave
+v1.3: Missed-day warnings/removal, /addgroup exclusive
+v1.4: 1-week cooldown after missed-day kick
+v1.5: Bot info cache, batched DB writes, parallel calls, Smart Placement
+v1.6: Support inbox, new rules, /prompt command, admin summary
+v1.7: Webhook errors return 200, commands not swallowed, auto schema, honest admin messages, confirmations/back buttons, leave queue, case-insensitive commands, status grid improvements, broadcast, backup, personalized AI prompt
+v1.8: Unicode hash (äöüß), same-day report handling, restricted members, multi-group invite fill, DB lock, stale invite fix, flag/invalidate yesterday, split status grids, webhook secret, API_ROOT support, bounded cache, schema retry`;
+    const { text: changelogText } = await generateAnnouncement(env, 'changelog', { changes });
+    await postToChannel(bot, env, changelogText);
+    await new Promise(r => setTimeout(r, 2000));
+
+    // 3. v2 & v2.1 intro
+    const { text: v2Text } = await generateAnnouncement(env, 'v2_intro');
+    await postToChannel(bot, env, v2Text);
+
+    // Mark as done
+    await db.setState(env.DB, 0, key, 'true');
+    
+    return { success: true, message: 'Initial channel messages posted successfully!' };
+  } catch (e) {
+    console.error('postInitialChannelMessages failed', e);
+    return { success: false, message: e.message };
+  }
+}

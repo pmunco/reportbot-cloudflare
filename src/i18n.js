@@ -278,6 +278,16 @@ const S = {
   ai_abuse_logged: { en: '⚠️ Your message was flagged and logged. Repeated violations will result in a ban.', de: '⚠️ Deine Nachricht wurde markiert und protokolliert. Wiederholte Verstöße führen zum Ausschluss.', fa: '⚠️ پیام شما علامت‌گذاری و ثبت شد. تکرار نقض قوانین منجر به بن شدن می‌شود.' },
   b_contact_admin: { en: '💬 Contact Admin Directly', de: '💬 Admin direkt kontaktieren', fa: '💬 تماس مستقیم با ادمین' },
   b_clear_chat: { en: '🗑 Clear Chat History', de: '🗑 Chat-Verlauf löschen', fa: '🗑 حذف تاریخچه چت' },
+
+  // Rules editing (v2.1)
+  b_edit_rules: { en: '✏️ Edit Rules', de: '✏️ Regeln bearbeiten', fa: '✏️ ویرایش قوانین' },
+  b_reset_rules: { en: '🔄 Reset to Default', de: '🔄 Auf Standard zurücksetzen', fa: '🔄 بازنشانی پیش‌فرض' },
+  rules_edit_title: { en: '✏️ Edit Rules', de: '✏️ Regeln bearbeiten', fa: '✏️ ویرایش قوانین' },
+  rules_edit_prompt: { en: 'Enter new rules text for {lang}:', de: 'Neuen Regeltext für {lang} eingeben:', fa: 'متن قوانین جدید برای {lang} را وارد کنید:' },
+  rules_edit_saved: { en: '✅ Rules updated for {lang}!', de: '✅ Regeln für {lang} aktualisiert!', fa: '✅ قوانین برای {lang} به‌روزرسانی شد!' },
+  rules_reset_confirm: { en: 'Reset rules to default for all languages?', de: 'Regeln für alle Sprachen auf Standard zurücksetzen?', fa: 'قوانین برای همه زبان‌ها به پیش‌فرض بازنشانی شود؟' },
+  rules_reset_done: { en: '✅ Rules reset to default.', de: '✅ Regeln auf Standard zurückgesetzt.', fa: '✅ قوانین به پیش‌فرض بازنشانی شد.' },
+  rules_current: { en: 'Current rules ({lang}):', de: 'Aktuelle Regeln ({lang}):', fa: 'قوانین فعلی ({lang}):' },
   dictionary_too_long: { en: 'Please submit one word or a short expression (120 characters maximum).', de: 'Bitte nur ein Wort oder einen kurzen Ausdruck senden (maximal 120 Zeichen).', fa: 'لطفاً یک واژه یا عبارت کوتاه ارسال کنید (حداکثر ۱۲۰ نویسه).' },
   dictionary_working: { en: '🤖 Preparing translations for admin review…', de: '🤖 Übersetzungen für die Admin-Prüfung werden vorbereitet…', fa: '🤖 در حال آماده‌سازی ترجمه‌ها برای بررسی ادمین…' },
   dictionary_sent: { en: '✅ Sent to the admins for approval.', de: '✅ Zur Genehmigung an die Admins gesendet.', fa: '✅ برای تأیید به ادمین‌ها ارسال شد.' },
@@ -455,6 +465,12 @@ export function t(lang, key, vars = {}) {
   let s = entry[lang] ?? entry.en;
   for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
   return s;
+}
+
+// Get rules with custom rules override (needs DB access, so use getRulesAsync in private.js)
+export function getDefaultRules(lang) {
+  const entry = S.rules;
+  return entry[lang] ?? entry.en;
 }
 
 export function helpText(lang) {
