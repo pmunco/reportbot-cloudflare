@@ -374,7 +374,13 @@ export function registerLearning(bot, env, helpers) {
     if (await db.isCopy(env.DB, draft.chat_id, hash, since, userId, draft.date)) return ctx.reply(t(lang, 'report_copy'));
     if (await db.findReportId(env.DB, draft.chat_id, userId, draft.date)) return ctx.reply(t(lang, 'report_already'));
 
-    const sent = await bot.api.sendMessage(draft.chat_id, draft.revised);
+    let sent;
+    try {
+      sent = await bot.api.sendMessage(draft.chat_id, draft.revised);
+    } catch (err) {
+      console.error('Failed to send report to chat', draft.chat_id, err?.description || err);
+      return ctx.reply(t(lang, 'ai_unavailable'));
+    }
     let saved = false;
     try { saved = await db.saveReport(env.DB, draft.chat_id, userId, draft.date, draft.revised, hash,
       new Date().toISOString(), draft.related ? 10 : 0, sent.message_id); }

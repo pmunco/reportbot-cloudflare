@@ -229,16 +229,17 @@ export function registerPrivate(bot, env, learning) {
     const now = DateTime.now().setZone('Asia/Tehran');
     const tehranDayStart = now.startOf('day').toMillis();
     const tehranHourStart = now.startOf('hour').toMillis();
+    const tehranMinuteStart = now.startOf('minute').toMillis();
     
-    const [userCount, groupCount, dayCount] = await Promise.all([
-      db.getUserTranslationCount(env.DB, ctx.from.id, tehranDayStart),
+    const [userMinuteCount, groupCount, dayCount] = await Promise.all([
+      db.getUserTranslationCount(env.DB, ctx.from.id, tehranMinuteStart), // per-minute
       (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') 
         ? db.getGroupTranslationCount(env.DB, ctx.chat.id, tehranHourStart)
         : Promise.resolve(0),
-      db.getUserTranslationCount(env.DB, ctx.from.id, tehranDayStart)
+      db.getUserTranslationCount(env.DB, ctx.from.id, tehranDayStart) // per-day
     ]);
     
-    if (userCount >= 10) {
+    if (userMinuteCount >= 10) {
       return ctx.reply(t(lang, 'translate_rate_limit_minute'));
     }
     if (groupCount >= 50) {
@@ -1097,6 +1098,7 @@ export function registerPrivate(bot, env, learning) {
       return show(ctx, '📣 Channel Announcements\n\nChoose an announcement to post to @strengerlehrerchannel:', kb);
     }
 
+    // Specific handlers first (more specific conditions before generic)
     if (act === 'ann' && a === 'intro') {
       await ctx.answerCallbackQuery('Generating intro...').catch(() => {});
       try {
@@ -1415,6 +1417,15 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
     }
 
     // ---- Texts & Settings Editor ----
+    // Specific handlers first (more specific conditions before generic)
+    if (act === 'texts' && a === 'rules') {
+      return show(ctx, 'Redirecting to Rules Editor...', new InlineKeyboard().text('⬅️ Back', 'a:texts'));
+    }
+
+    if (act === 'texts' && a === 'faq') {
+      return show(ctx, 'Redirecting to FAQ Management...', new InlineKeyboard().text('⬅️ Back', 'a:texts'));
+    }
+
     if (act === 'texts') {
       const kb = new InlineKeyboard()
         .text('📜 Rules', 'a:texts:rules')
@@ -1431,13 +1442,11 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
     }
 
     if (act === 'texts' && a === 'rules') {
-      return show(ctx, 'Redirecting to Rules Editor...', kb);
-      // Handled by rules section
+      return show(ctx, 'Redirecting to Rules Editor...', new InlineKeyboard().text('⬅️ Back', 'a:texts'));
     }
 
     if (act === 'texts' && a === 'faq') {
-      return show(ctx, 'Redirecting to FAQ Management...', kb);
-      // Handled by FAQ section
+      return show(ctx, 'Redirecting to FAQ Management...', new InlineKeyboard().text('⬅️ Back', 'a:texts'));
     }
 
     // Generic text editor for bot_state keys

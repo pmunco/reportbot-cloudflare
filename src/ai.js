@@ -88,7 +88,7 @@ async function anthropicChat(env, prompt, options) {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
-      'x-api-key': env.ANTHROPIC_API_KEY,
+      'x-api-key': env['ANTHROPIC_API_KEY'],
       'anthropic-version': '2023-06-01',
       'content-type': 'application/json',
     },
@@ -111,13 +111,19 @@ async function anthropicChat(env, prompt, options) {
 function configured(env, name) {
   if (name === 'cloudflare') return !!env.AI;
   if (name === 'gemini') return !!env.GEMINI_API_KEY;
-  if (name === 'anthropic') return !!env.ANTHROPIC_API_KEY;
+  if (name === 'anthropic') return !!env['ANTHROPIC_API_KEY'];
   return !!env[OPENAI_PROVIDERS[name]?.secret] || !!env[ANTHROPIC_PROVIDERS[name]?.secret];
 }
 
 /** Tries each configured provider once. Invalid/truncated output also falls through. */
 export async function generateJson(env, prompt, options = {}) {
-  const order = (options.providerOrder || env.AI_PROVIDER_ORDER || REPORT_TRANSLATION_ORDER.join(',')).split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  // Handle both string (comma-separated) and array for providerOrder
+  let order = options.providerOrder || env.AI_PROVIDER_ORDER || REPORT_TRANSLATION_ORDER;
+  if (Array.isArray(order)) {
+    order = order.map(x => x.trim().toLowerCase()).filter(Boolean);
+  } else {
+    order = String(order).split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  }
   const errors = [];
   for (const name of order) {
     if (!configured(env, name)) continue;
@@ -130,6 +136,34 @@ export async function generateJson(env, prompt, options = {}) {
       else if (OPENAI_PROVIDERS[name]) text = await openAIChat(env, name, prompt, timer);
       else continue;
       return { data: parseJson(text), provider: name };
+    } catch (e) {
+      errors.push(`${name}: ${e.name === 'AbortError' ? 'timeout' : String(e.message || e).slice(0, 200)}`);
+      console.error('AI provider failed', name, e?.message || e);
+    } finally { timer.done(); }
+  }
+  throw new Error(errors.length ? errors.join('\n') : 'No AI provider is configured.');
+}
+
+/** Generates plain text (non-JSON) from AI providers. */
+export async function generateText(env, prompt, options = {}) {
+  let order = options.providerOrder || env.AI_PROVIDER_ORDER || REPORT_TRANSLATION_ORDER;
+  if (Array.isArray(order)) {
+    order = order.map(x => x.trim().toLowerCase()).filter(Boolean);
+  } else {
+    order = String(order).split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  }
+  const errors = [];
+  for (const name of order) {
+    if (!configured(env, name)) continue;
+    const timer = timeoutSignal(options.timeoutMs || Number(env.AI_TIMEOUT_MS) || 25000);
+    try {
+      let text;
+      if (name === 'gemini') text = await geminiChat(env, prompt, timer);
+      else if (name === 'cloudflare') text = await cloudflareChat(env, prompt, timer);
+      else if (name === 'anthropic') text = await anthropicChat(env, prompt, timer);
+      else if (OPENAI_PROVIDERS[name]) text = await openAIChat(env, name, prompt, timer);
+      else continue;
+      return { text: String(text).trim(), provider: name };
     } catch (e) {
       errors.push(`${name}: ${e.name === 'AbortError' ? 'timeout' : String(e.message || e).slice(0, 200)}`);
       console.error('AI provider failed', name, e?.message || e);
@@ -180,7 +214,7 @@ Input: ${word.slice(0, 120)}`;
 export function translateMessagePrompt(text, targetLang) {
   const langNames = { en: 'English', fa: 'Persian' };
   const target = langNames[targetLang] || 'English';
-  return `Translate the following text to ${target}. Preserve formatting, quotes, and tone. If the text is already in ${target}, return it as-is. Return ONLY the translation, no explanations.
+  return `Translate the following text to ${target}. Preserve formatting, quotes, and tone. If the text is already in ${target}, return it as-is. Return ONLY JSON with this exact shape: {"translation": "translated text"}
 <text>${text.slice(0, 3000)}</text>`;
 }
 
@@ -219,12 +253,11 @@ export async function translateWord(env, word) {
   return out;
 }
 
-export async function translateMessage(env, text, targetLang) {
-  const { data } = await generateJson(env, translateMessagePrompt(text, targetLang), {
+export async function translateMessage(env, sourceText, targetLang) {
+  const { text } = await generateText(env, translateMessagePrompt(sourceText, targetLang), {
     providerOrder: REPORT_TRANSLATION_ORDER
   });
-  // The response should be just the translation text
-  return String(data.translation || data.text || data.response || data.message || '').trim();
+  return text;
 }
 
 export async function makeTheme(env, level) {
