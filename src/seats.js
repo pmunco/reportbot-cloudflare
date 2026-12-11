@@ -12,6 +12,10 @@ export const LINK_TTL = 3600;          // invite link lifetime: 1 hour
 export const WEEK = 7 * 24 * 3600;     // level change cooldown
 export const nowSec = () => Math.floor(Date.now() / 1000);
 
+// Mandatory announcements channel
+export const ANNOUNCE_CHANNEL = '@strengerlehrerchannel';  // https://t.me/strengerlehrerchannel
+export const ANNOUNCE_CHANNEL_ID = -1000000000000;  // Will be resolved at runtime via getChat
+
 // ADMIN_ID may hold several ids separated by commas
 export const adminIds = (env) =>
   (String(env.ADMIN_ID ?? '').match(/-?\d+/g) || []).map(Number).filter(Number.isFinite);

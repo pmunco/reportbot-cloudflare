@@ -199,6 +199,33 @@ const S = {
 
   b_report: { en: '✍️ Write report', de: '✍️ Bericht schreiben', fa: '✍️ نوشتن گزارش' },
   b_theme: { en: '💡 Today’s theme', de: '💡 Heutiges Thema', fa: '💡 موضوع امروز' },
+
+  // Channel join (v2.1)
+  channel_join_title: {
+    en: '📢 Join our announcements channel',
+    de: '📢 Tritt unserem Ankündigungs-Kanal bei',
+    fa: '📢 به کانال اطلاع‌رسانی ما بپیوندید'
+  },
+  channel_join_text: {
+    en: 'Before using the bot, please join our channel to get updates, tips, and announcements.',
+    de: 'Bevor du den Bot nutzt, trete bitte unserem Kanal bei, um Updates, Tipps und Ankündigungen zu erhalten.',
+    fa: 'قبل از استفاده از ربات، لطفاً در کانال ما عضو شوید تا از آپدیت‌ها، نکات و اطلاعیه‌ها باخبر شوید.'
+  },
+  b_join_channel: {
+    en: '📢 Join Channel',
+    de: '📢 Kanal beitreten',
+    fa: '📢 عضویت در کانال'
+  },
+  b_confirm_channel: {
+    en: '✅ I\'ve joined, continue',
+    de: '✅ Ich bin beigetreten, weiter',
+    fa: '✅ عضو شدم، ادامه'
+  },
+  channel_not_joined: {
+    en: '❌ You haven\'t joined the channel yet. Please join first.',
+    de: '❌ Du bist dem Kanal noch nicht beigetreten. Bitte tritt zuerst bei.',
+    fa: '❌ شما هنوز در کانال عضو نشده‌اید. لطفاً اول عضو شوید.'
+  },
   report_no_group: { en: 'Join a group before writing a report.', de: 'Tritt zuerst einer Gruppe bei, um einen Bericht zu schreiben.', fa: 'برای نوشتن گزارش ابتدا وارد یک گروه شوید.' },
   report_already: { en: 'ℹ️ You already have a report for today.', de: 'ℹ️ Du hast heute schon einen Bericht.', fa: 'ℹ️ گزارش امروز شما قبلاً ثبت شده است.' },
   report_ask: { en: '✍️ Send your report draft now (German, Persian, or English). I will revise it into natural German and show a preview. Nothing is posted without your confirmation.', de: '✍️ Schicke jetzt deinen Berichtsentwurf. Ich korrigiere ihn und zeige dir eine Vorschau. Ohne deine Bestätigung wird nichts veröffentlicht.', fa: '✍️ پیش‌نویس گزارش خود را ارسال کنید. من آن را اصلاح می‌کنم و پیش‌نمایش می‌دهم. بدون تأیید شما چیزی منتشر نمی‌شود.' },
@@ -231,6 +258,26 @@ const S = {
   quiz_wrong_short: { en: 'Not quite', de: 'Nicht ganz', fa: 'نادرست' },
   quiz_expired: { en: 'This question is no longer active.', de: 'Diese Frage ist nicht mehr aktiv.', fa: 'این پرسش دیگر فعال نیست.' },
   dictionary_usage: { en: 'Use /dictionary Haus, or reply to a message with /dictionary.', de: 'Nutze /dictionary Haus oder antworte auf eine Nachricht mit /dictionary.', fa: 'از /dictionary Haus استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید.' },
+
+  // FAQ/Support/AI (v2.1)
+  b_faq: { en: '❓ FAQ', de: '❓ FAQ', fa: '❓ پرسش‌های متداول' },
+  b_leave_queue: { en: '❌ Leave queue', de: '❌ Warteschlange verlassen', fa: '❌ خروج از صف' },
+  b_resend: { en: '🔁 Send link again', de: '🔁 Link erneut senden', fa: '🔁 ارسال دوباره لینک' },
+  b_cancel_invite: { en: '❌ Cancel link', de: '❌ Link verwerfen', fa: '❌ لغو لینک' },
+  b_support: { en: '💬 Contact admin', de: '💬 Admin kontaktieren', fa: '💬 تماس با ادمین' },
+  b_ai_support: { en: '🤖 AI Support', de: '🤖 KI-Support', fa: '🤖 پشتیبانی هوشمند' },
+  faq_title: { en: '❓ Frequently Asked Questions', de: '❓ Häufige Fragen', fa: '❓ پرسش‌های متداول' },
+  faq_empty: { en: 'No FAQ entries yet.', de: 'Noch keine FAQ-Einträge.', fa: 'هنوز پرسش‌های متداول ثبت نشده.' },
+  channel_messages_title: { en: '📢 Latest Channel Updates', de: '📢 Neueste Kanal-Updates', fa: '📢 آخرین آپدیت‌های کانال' },
+  channel_messages_empty: { en: 'No channel messages yet.', de: 'Noch keine Kanal-Nachrichten.', fa: 'هنوز پیامی در کانال ثبت نشده.' },
+  ai_support_title: { en: '🤖 AI Support Chat', de: '🤖 KI-Support-Chat', fa: '🤖 چت پشتیبانی هوشمند' },
+  ai_support_prompt: { en: 'Ask me anything about the bot, German learning, reports, quizzes, or themes!', de: 'Frag mich alles über den Bot, Deutschlernen, Berichte, Quizze oder Themen!', fa: 'هر سوالی در مورد ربات، یادگیری آلمانی، گزارش‌ها، کویزها یا تم‌ها بپرس!' },
+  ai_support_typing: { en: '🤖 Thinking...', de: '🤖 Denke nach...', fa: '🤖 در حال تفکر...' },
+  ai_support_error: { en: '⚠️ AI temporarily unavailable. Try again or contact admin.', de: '⚠️ KI vorübergehend nicht erreichbar. Erneut versuchen oder Admin kontaktieren.', fa: '⚠️ هوش مصنوعی موقتاً در دسترس نیست. دوباره تلاش کنید یا با ادمین تماس بگیرید.' },
+  ai_banned: { en: '🚫 You have been banned from AI support for policy violation. Contact admin if this is a mistake.', de: '🚫 Du wurdest wegen Regelverstoß vom KI-Support ausgeschlossen. Bei Fehlern Admin kontaktieren.', fa: '🚫 شما به دلیل نقض قوانین از پشتیبانی هوشمند محروم شده‌اید. در صورت اشتباه با ادمین تماس بگیرید.' },
+  ai_abuse_logged: { en: '⚠️ Your message was flagged and logged. Repeated violations will result in a ban.', de: '⚠️ Deine Nachricht wurde markiert und protokolliert. Wiederholte Verstöße führen zum Ausschluss.', fa: '⚠️ پیام شما علامت‌گذاری و ثبت شد. تکرار نقض قوانین منجر به بن شدن می‌شود.' },
+  b_contact_admin: { en: '💬 Contact Admin Directly', de: '💬 Admin direkt kontaktieren', fa: '💬 تماس مستقیم با ادمین' },
+  b_clear_chat: { en: '🗑 Clear Chat History', de: '🗑 Chat-Verlauf löschen', fa: '🗑 حذف تاریخچه چت' },
   dictionary_too_long: { en: 'Please submit one word or a short expression (120 characters maximum).', de: 'Bitte nur ein Wort oder einen kurzen Ausdruck senden (maximal 120 Zeichen).', fa: 'لطفاً یک واژه یا عبارت کوتاه ارسال کنید (حداکثر ۱۲۰ نویسه).' },
   dictionary_working: { en: '🤖 Preparing translations for admin review…', de: '🤖 Übersetzungen für die Admin-Prüfung werden vorbereitet…', fa: '🤖 در حال آماده‌سازی ترجمه‌ها برای بررسی ادمین…' },
   dictionary_sent: { en: '✅ Sent to the admins for approval.', de: '✅ Zur Genehmigung an die Admins gesendet.', fa: '✅ برای تأیید به ادمین‌ها ارسال شد.' },

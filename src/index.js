@@ -129,6 +129,11 @@ function createBot(env) {
       const user = await db.getUser(env.DB, ctx.from.id);
       if (!user) return null;
       if (!user.lang || !user.rules_ok) return null;
+      // Check channel membership
+      try {
+        const member = await ctx.api.getChatMember(seats.ANNOUNCE_CHANNEL, user.user_id);
+        if (!['member', 'administrator', 'creator'].includes(member.status)) return null;
+      } catch { return null; }
       return user;
     },
     show: async (ctx, text, kb) => {

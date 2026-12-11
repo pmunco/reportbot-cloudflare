@@ -3,11 +3,12 @@ import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
+import * as ai from './ai.js';
 import { t, helpText, LANGS, aiPrompt } from './i18n.js';
 import { replaceMessage } from './replace.js';
 import { buildBackupSql, backupFile } from './backup.js';
 
-const { LEVELS, levelLabel } = seats;
+const { LEVELS, levelLabel, ANNOUNCE_CHANNEL } = seats;
 
 const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const SUPPORT_WINDOW = 1800;   // seconds a user has to type the support message
@@ -73,17 +74,40 @@ export function registerPrivate(bot, env, learning) {
     kb.text(t(lang, 'b_report'), 'r:start').text(t(lang, 'b_theme'), 'r:theme').row();
     kb.text(t(lang, 'b_prompt'), 'prompt').text(t(lang, 'b_support'), 'sup').row();
     kb.text(t(lang, 'b_rules'), 'rules').text(t(lang, 'b_faq'), 'faq').row();
-    kb.text(t(lang, 'b_help'), 'help').row();
+    kb.text(t(lang, 'b_ai_support'), 'ai_support').text(t(lang, 'b_help'), 'help').row();
     if (isAdmin(ctx.from.id)) kb.text('🛠 Admin panel', 'a:menu').row();
     return show(ctx, withNote(note, t(lang, 'menu')), kb);
   }
 
-  // Returns the user when language + rules are done, otherwise starts onboarding and returns null
+  // Check if user is member of announcements channel
+  async function checkChannelMembership(ctx, userId) {
+    try {
+      const member = await ctx.api.getChatMember(ANNOUNCE_CHANNEL, userId);
+      return ['member', 'administrator', 'creator'].includes(member.status);
+    } catch (e) {
+      console.error('checkChannelMembership failed', e?.description || e);
+      return false;
+    }
+  }
+
+  // Returns the user when language + channel + rules are done, otherwise starts onboarding and returns null
   async function gate(ctx) {
     const user = await getUser(ctx);
     if (!user.lang) { await showLang(ctx); return null; }
+    // Check channel membership
+    const inChannel = await checkChannelMembership(ctx, user.user_id);
+    if (!inChannel) { await showChannelJoin(ctx, user); return null; }
     if (!user.rules_ok) { await showRules(ctx, user, true); return null; }
     return user;
+  }
+
+  async function showChannelJoin(ctx, user, note = '') {
+    const kb = new InlineKeyboard()
+      .url(t(user.lang, 'b_join_channel'), `https://t.me/${ANNOUNCE_CHANNEL.replace('@', '')}`)
+      .row()
+      .text(t(user.lang, 'b_confirm_channel'), 'channel:confirm');
+    const text = note ? `${note}\n\n${t(user.lang, 'channel_join_title')}\n\n${t(user.lang, 'channel_join_text')}` : `${t(user.lang, 'channel_join_title')}\n\n${t(user.lang, 'channel_join_text')}`;
+    return show(ctx, text, kb);
   }
 
   const guarded = (fn) => async (ctx) => {
@@ -178,6 +202,8 @@ export function registerPrivate(bot, env, learning) {
   bot.chatType('private').command('start', async (ctx) => {
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
+    const inChannel = await checkChannelMembership(ctx, user.user_id);
+    if (!inChannel) return showChannelJoin(ctx, user);
     if (!user.rules_ok) return showRules(ctx, user, true);
     return showMenu(ctx, user);
   });
@@ -189,6 +215,9 @@ export function registerPrivate(bot, env, learning) {
     await db.updateUser(env.DB, ctx.from.id, { lang });
     const user = await db.getUser(env.DB, ctx.from.id);
     const note = t(lang, 'lang_set');
+    // Check channel membership after language selection
+    const inChannel = await checkChannelMembership(ctx, user.user_id);
+    if (!inChannel) return showChannelJoin(ctx, user, note);
     if (!user.rules_ok) return showRules(ctx, user, true, note);
     return showMenu(ctx, user, note);
   });
@@ -201,6 +230,22 @@ export function registerPrivate(bot, env, learning) {
     return showMenu(ctx, { ...user, rules_ok: 1 }, t(user.lang, 'rules_accepted'));
   });
 
+  bot.callbackQuery('channel:confirm', async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    const user = await getUser(ctx);
+    if (!user.lang) return showLang(ctx);
+    const inChannel = await checkChannelMembership(ctx, user.user_id);
+    if (!inChannel) {
+      return show(ctx, t(user.lang, 'channel_not_joined'), new InlineKeyboard()
+        .url(t(user.lang, 'b_join_channel'), `https://t.me/${ANNOUNCE_CHANNEL.replace('@', '')}`)
+        .row()
+        .text(t(user.lang, 'b_confirm_channel'), 'channel:confirm'));
+    }
+    // Channel joined, proceed to rules
+    if (!user.rules_ok) return showRules(ctx, user, true);
+    return showMenu(ctx, user);
+  });
+
   bot.callbackQuery('langmenu', async (ctx) => {
     await ctx.answerCallbackQuery().catch(() => {});
     const user = await getUser(ctx);
@@ -209,8 +254,56 @@ export function registerPrivate(bot, env, learning) {
 
   bot.callbackQuery('menu', guarded((ctx, user) => showMenu(ctx, user)));
   bot.callbackQuery('rules', guarded((ctx, user) => showRules(ctx, user, false)));
-  bot.callbackQuery('faq', guarded((ctx, user, lang) => show(ctx, t(lang, 'faq'), backKb(lang))));
+  bot.callbackQuery('faq', guarded(async (ctx, user, lang) => {
+    const faq = await db.getFAQ(env.DB);
+    const channelMessages = await ai.getLastChannelMessages(env);
+    const kb = new InlineKeyboard()
+      .text(t(lang, 'b_ai_support'), 'ai_support')
+      .text(t(lang, 'b_contact_admin'), 'sup')
+      .row()
+      .text(t(lang, 'b_back'), 'menu');
+    let text = t(lang, 'faq_title') + '\n\n';
+    if (faq.length) {
+      faq.forEach((f, i) => { text += `${i+1}. ❓ ${f.question}\n   💡 ${f.answer}\n\n`; });
+    } else {
+      text += t(lang, 'faq_empty') + '\n\n';
+    }
+    text += t(lang, 'channel_messages_title') + '\n\n';
+    if (channelMessages.length) {
+      channelMessages.forEach((m, i) => { text += `${i+1}. ${m.text.slice(0, 200)}...\n\n`; });
+    } else {
+      text += t(lang, 'channel_messages_empty') + '\n\n';
+    }
+    return show(ctx, text, kb);
+  }));
   bot.callbackQuery('help', guarded((ctx, user, lang) => show(ctx, helpText(lang), backKb(lang))));
+
+  bot.callbackQuery('ai_support', guarded(async (ctx, user, lang) => {
+    // Check if user is banned from Groq
+    const banned = await db.isGroqBanned(env.DB, user.user_id);
+    if (banned) {
+      return show(ctx, t(lang, 'ai_banned'), new InlineKeyboard()
+        .text(t(lang, 'b_contact_admin'), 'sup')
+        .row()
+        .text(t(lang, 'b_back'), 'menu'));
+    }
+    const kb = new InlineKeyboard()
+      .text(t(lang, 'b_contact_admin'), 'sup')
+      .text(t(lang, 'b_clear_chat'), 'ai_support:clear')
+      .row()
+      .text(t(lang, 'b_back'), 'menu');
+    // Set state to enable AI support chat mode
+    await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
+    return show(ctx, `${t(lang, 'ai_support_title')}\n\n${t(lang, 'ai_support_prompt')}`, kb);
+  }));
+
+  bot.callbackQuery('ai_support:clear', guarded(async (ctx, user, lang) => {
+    await db.clearGroqChatHistory(env.DB, user.user_id);
+    return show(ctx, '✅ Chat history cleared.', new InlineKeyboard()
+      .text(t(lang, 'b_ai_support'), 'ai_support')
+      .row()
+      .text(t(lang, 'b_back'), 'menu'));
+  }));
 
   // ---------- level choice ----------
   bot.callbackQuery('lvl', guarded(async (ctx, user, lang) => {
@@ -434,6 +527,67 @@ export function registerPrivate(bot, env, learning) {
           return ctx.reply(`📢 Preview:\n\n${text.slice(0, 3500)}\n\nSend this to all ${n} users of the bot?`, { reply_markup: kb });
         }
       }
+
+      // 3) custom announcement text
+      const ann = await db.getState(env.DB, 0, `ann_custom_${ctx.from.id}`);
+      if (ann) {
+        await db.delState(env.DB, 0, `ann_custom_${ctx.from.id}`);
+        if (seats.nowSec() - Number(ann) < BCAST_WINDOW) {
+          try {
+            await ai.postToChannel(bot, env, text.slice(0, 3500));
+            return ctx.reply('✅ Custom announcement posted to channel!', { reply_markup: new InlineKeyboard().text('📣 Announcements', 'a:ann') });
+          } catch (e) {
+            return ctx.reply(`❌ Failed to post: ${e.message}`);
+          }
+        }
+      }
+
+      // 4) FAQ add/edit
+      const faqAdd = await db.getState(env.DB, 0, `faq_add_${ctx.from.id}`);
+      if (faqAdd) {
+        await db.delState(env.DB, 0, `faq_add_${ctx.from.id}`);
+        if (faqAdd === 'question') {
+          await db.setState(env.DB, 0, `faq_add_${ctx.from.id}`, `answer:${text.slice(0, 500)}`);
+          return ctx.reply('📝 Now enter the answer:', new InlineKeyboard().text('✖️ Cancel', 'a:faq'));
+        } else if (faqAdd.startsWith('answer:')) {
+          const question = faqAdd.slice(7);
+          await db.addFAQEntry(env.DB, question, text.slice(0, 1000), 'fa');
+          return ctx.reply('✅ FAQ entry added!', { reply_markup: new InlineKeyboard().text('📋 FAQ Management', 'a:faq') });
+        }
+      }
+
+      const faqEditQ = await db.getState(env.DB, 0, `faq_editq_${ctx.from.id}`);
+      if (faqEditQ) {
+        await db.delState(env.DB, 0, `faq_editq_${ctx.from.id}`);
+        const index = Number(faqEditQ);
+        await db.updateFAQEntry(env.DB, index, text.slice(0, 500), '', 'fa');
+        return ctx.reply('✅ Question updated!', { reply_markup: new InlineKeyboard().text('📋 FAQ Management', 'a:faq') });
+      }
+
+      const faqEditA = await db.getState(env.DB, 0, `faq_edita_${ctx.from.id}`);
+      if (faqEditA) {
+        await db.delState(env.DB, 0, `faq_edita_${ctx.from.id}`);
+        const index = Number(faqEditA);
+        const faq = await db.getFAQ(env.DB);
+        const entry = faq[index];
+        await db.updateFAQEntry(env.DB, index, entry.question, text.slice(0, 1000), entry.lang);
+        return ctx.reply('✅ Answer updated!', { reply_markup: new InlineKeyboard().text('📋 FAQ Management', 'a:faq') });
+      }
+
+      // 5) Group message from admin
+      const grpMsg = await db.getState(env.DB, 0, `grpm_${ctx.from.id}`);
+      if (grpMsg) {
+        await db.delState(env.DB, 0, `grpm_${ctx.from.id}`);
+        if (seats.nowSec() - Number(grpMsg) < BCAST_WINDOW) {
+          const chatId = Number(grpMsg);
+          try {
+            await bot.api.sendMessage(chatId, text.slice(0, 3500));
+            return ctx.reply('✅ Message sent to group!', { reply_markup: new InlineKeyboard().text('📤 Send to Group', 'a:grpmsg') });
+          } catch (e) {
+            return ctx.reply(`❌ Failed to send: ${e.message}`);
+          }
+        }
+      }
     }
 
     const user = await gate(ctx);
@@ -442,6 +596,74 @@ export function registerPrivate(bot, env, learning) {
     // Check for learning draft mode first
     if (await learning.handleText(ctx, user, user.lang, text)) {
       return; // handled by learning module
+    }
+
+    // Check for AI support chat mode
+    const aiSupportState = await db.getState(env.DB, 0, `ai_support_${user.user_id}`);
+    if (aiSupportState) {
+      // Check if banned
+      const banned = await db.isGroqBanned(env.DB, user.user_id);
+      if (banned) {
+        return show(ctx, t(user.lang, 'ai_banned'), new InlineKeyboard()
+          .text(t(user.lang, 'b_contact_admin'), 'sup')
+          .row()
+          .text(t(user.lang, 'b_back'), 'menu'));
+      }
+      
+      // Send typing indicator
+      await ctx.reply(t(user.lang, 'ai_support_typing'));
+      
+      try {
+        // Get FAQ, channel messages, and chat history
+        const [faq, channelMessages, history] = await Promise.all([
+          db.getFAQ(env.DB),
+          ai.getLastChannelMessages(env),
+          db.getGroqChatHistory(env.DB, user.user_id)
+        ]);
+        
+        // Get user level for context
+        const userLevel = user.level || null;
+        
+        // Call Groq
+        const { response } = await ai.groqSupportChat(env, user.lang, userLevel, user.user_id, text, faq, channelMessages, history);
+        
+        // Check for abuse
+        const abuse = ai.detectAbuse(text, response);
+        if (abuse.detected) {
+          await db.logGroqAbuse(env.DB, user.user_id, text, response, abuse.reason);
+          await db.banGroqUser(env.DB, user.user_id);
+          
+          const kb = new InlineKeyboard()
+            .text(t(user.lang, 'b_contact_admin'), 'sup')
+            .row()
+            .text(t(user.lang, 'b_back'), 'menu');
+          return show(ctx, t(user.lang, 'ai_abuse_logged'), kb);
+        }
+        
+        // Save to history
+        await db.addGroqChatMessage(env.DB, user.user_id, 'user', text);
+        await db.addGroqChatMessage(env.DB, user.user_id, 'assistant', response);
+        
+        // Show response with AI support keyboard
+        const kb = new InlineKeyboard()
+          .text(t(user.lang, 'b_contact_admin'), 'sup')
+          .text(t(user.lang, 'b_clear_chat'), 'ai_support:clear')
+          .row()
+          .text(t(user.lang, 'b_back'), 'menu');
+        
+        // Set state to continue chat
+        await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
+        
+        return show(ctx, response, kb);
+      } catch (e) {
+        console.error('AI support chat failed', e);
+        const kb = new InlineKeyboard()
+          .text(t(user.lang, 'b_contact_admin'), 'sup')
+          .text(t(user.lang, 'b_clear_chat'), 'ai_support:clear')
+          .row()
+          .text(t(user.lang, 'b_back'), 'menu');
+        return show(ctx, t(user.lang, 'ai_support_error'), kb);
+      }
     }
 
     const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
@@ -462,6 +684,7 @@ export function registerPrivate(bot, env, learning) {
       .text('✏️ Character limit', 'a:lim').text('🟡 Excuse member', 'a:exc').row()
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
       .text(`📚 Dictionary (${dictPending})`, 'a:dict').text(`🎯 Quiz limit: ${quizLimit}`, 'a:quiz').row()
+      .text('📣 Announcements', 'a:ann').text('📋 FAQ/AI Logs', 'a:faq').row()
       .text('💾 Backup', 'a:bk').row()
       .text('⬅️ Back', 'menu');
     return show(ctx, withNote(note, '🛠 Admin panel'), kb);
@@ -504,6 +727,28 @@ export function registerPrivate(bot, env, learning) {
       const id = await db.createBroadcast(env.DB, draft, ctx.from.id, n);
       return showAdminMenu(ctx,
         `✅ Broadcast #${id} queued for ${n} users.\nDelivery: about 35 users per minute. I will message you when it is finished.`);
+    }
+
+    // ---- send message to group ----
+    if (act === 'grpmsg') {
+      const groups = await db.getAllLevelGroups(env.DB);
+      if (!groups.length) return show(ctx, 'No level groups registered.', aBack());
+      const kb = new InlineKeyboard();
+      for (const g of groups) {
+        const label = `${g.title || g.chat_id} (${g.level})`.slice(0, 40);
+        kb.text(label, `a:grpm:${g.chat_id}`).row();
+      }
+      kb.text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, '📤 Send Message to Group\n\nSelect a group:', kb);
+    }
+
+    if (act === 'grpm') {
+      const chatId = Number(a);
+      const group = await db.getLevelGroup(env.DB, chatId);
+      if (!group) return showAdminMenu(ctx, 'Group not found.');
+      await db.setState(env.DB, 0, `grpm_${ctx.from.id}`, String(chatId));
+      const title = group.title || chatId;
+      return show(ctx, `📤 Send Message to: ${title} (${group.level})\n\nWrite your message now (Farsi/English/German allowed - sent via bot so Persian filter won't delete it):`, new InlineKeyboard().text('✖️ Cancel', 'a:grpmsg'));
     }
 
     // ---- support inbox ----
@@ -686,6 +931,166 @@ export function registerPrivate(bot, env, learning) {
         .text('−1', `a:ql:${Math.max(0, val - 1)}`).text('+1', `a:ql:${val + 1}`).row()
         .text('⬅️ Admin panel', 'a:menu');
       return show(ctx, `✅ Quiz daily limit set to ${val}.`, kb);
+    }
+
+    // ---- announcements ----
+    if (act === 'ann') {
+      const kb = new InlineKeyboard()
+        .text('🎉 Intro Message', 'a:ann:intro').text('📋 Changelog v1.1-1.8', 'a:ann:changelog').row()
+        .text('🚀 v2 & v2.1 Intro', 'a:ann:v2').text('📝 Custom Deploy Msg', 'a:ann:custom').row()
+        .text('📜 Last 3 Messages', 'a:ann:last').row()
+        .text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, '📣 Channel Announcements\n\nChoose an announcement to post to @strengerlehrerchannel:', kb);
+    }
+
+    if (act === 'ann' && a === 'intro') {
+      await ctx.answerCallbackQuery('Generating intro...').catch(() => {});
+      try {
+        const { text } = await ai.generateAnnouncement(env, 'intro');
+        await ai.postToChannel(bot, env, text);
+        return showAdminMenu(ctx, '✅ Intro message posted!');
+      } catch (e) {
+        return showAdminMenu(ctx, `❌ Failed: ${e.message}`);
+      }
+    }
+
+    if (act === 'ann' && a === 'changelog') {
+      await ctx.answerCallbackQuery('Generating changelog...').catch(() => {});
+      try {
+        const changes = `v1.1: Tehran cron, hash fix, #Bericht fix, member registration, reply to every report
+v1.2: Level groups (A2/B1/B2C1), 10-seat cap, queue, 1h invite links, kick uninvited, onboarding, weekly level change, admin panel, streaks, leaderboard, reminders, Persian filter, auto-delete join/leave
+v1.3: Missed-day warnings/removal, /addgroup exclusive
+v1.4: 1-week cooldown after missed-day kick
+v1.5: Bot info cache, batched DB writes, parallel calls, Smart Placement
+v1.6: Support inbox, new rules, /prompt command, admin summary
+v1.7: Webhook errors return 200, commands not swallowed, auto schema, honest admin messages, confirmations/back buttons, leave queue, case-insensitive commands, status grid improvements, broadcast, backup, personalized AI prompt
+v1.8: Unicode hash (äöüß), same-day report handling, restricted members, multi-group invite fill, DB lock, stale invite fix, flag/invalidate yesterday, split status grids, webhook secret, API_ROOT support, bounded cache, schema retry`;
+        const { text } = await ai.generateAnnouncement(env, 'changelog', { changes });
+        await ai.postToChannel(bot, env, text);
+        return showAdminMenu(ctx, '✅ Changelog posted!');
+      } catch (e) {
+        return showAdminMenu(ctx, `❌ Failed: ${e.message}`);
+      }
+    }
+
+    if (act === 'ann' && a === 'v2') {
+      await ctx.answerCallbackQuery('Generating v2 intro...').catch(() => {});
+      try {
+        const { text } = await ai.generateAnnouncement(env, 'v2_intro');
+        await ai.postToChannel(bot, env, text);
+        return showAdminMenu(ctx, '✅ v2/v2.1 intro posted!');
+      } catch (e) {
+        return showAdminMenu(ctx, `❌ Failed: ${e.message}`);
+      }
+    }
+
+    if (act === 'ann' && a === 'custom') {
+      await db.setState(env.DB, 0, `ann_custom_${ctx.from.id}`, String(seats.nowSec()));
+      return show(ctx, '📝 Write your custom announcement message now (it will be sent as-is to the channel):', new InlineKeyboard().text('✖️ Cancel', 'a:ann'));
+    }
+
+    if (act === 'ann' && a === 'last') {
+      const messages = await ai.getLastChannelMessages(env);
+      if (!messages.length) return showAdminMenu(ctx, 'No messages stored yet.');
+      let text = '📜 Last 3 Channel Messages:\n\n';
+      messages.forEach((m, i) => { text += `${i+1}. ${m.text.slice(0, 200)}...\n\n`; });
+      return show(ctx, text, aBack());
+    }
+
+    // ---- FAQ Management ----
+    if (act === 'faq') {
+      const faq = await db.getFAQ(env.DB);
+      const kb = new InlineKeyboard();
+      if (faq.length) {
+        faq.forEach((f, i) => {
+          kb.text(`${i+1}. ${f.question.slice(0, 30)}...`, `a:faq:edit:${i}`).row();
+        });
+      }
+      kb.text('➕ Add FAQ', 'a:faq:add').row();
+      kb.text('📋 Groq Abuse Logs', 'a:faq:logs').row();
+      kb.text('🚫 Banned Users', 'a:faq:banned').row();
+      kb.text('⬅️ Admin panel', 'a:menu');
+      let text = '📋 FAQ Management\n\n';
+      if (faq.length) {
+        faq.forEach((f, i) => {
+          text += `${i+1}. ❓ ${f.question}\n   💡 ${f.answer.slice(0, 100)}...\n   🌐 ${f.lang}\n\n`;
+        });
+      } else {
+        text += 'No FAQ entries yet.\n\n';
+      }
+      return show(ctx, text, kb);
+    }
+
+    if (act === 'faq' && a === 'add') {
+      await db.setState(env.DB, 0, `faq_add_${ctx.from.id}`, 'question');
+      return show(ctx, '📝 Enter the FAQ question:', new InlineKeyboard().text('✖️ Cancel', 'a:faq'));
+    }
+
+    if (act === 'faq' && a === 'edit') {
+      const index = Number(b);
+      const faq = await db.getFAQ(env.DB);
+      const entry = faq[index];
+      if (!entry) return showAdminMenu(ctx, 'FAQ entry not found.');
+      const kb = new InlineKeyboard()
+        .text('✏️ Edit Question', `a:faq:editq:${index}`)
+        .text('✏️ Edit Answer', `a:faq:edita:${index}`)
+        .row()
+        .text('🗑 Delete', `a:faq:del:${index}`)
+        .row()
+        .text('⬅️ Back', 'a:faq');
+      return show(ctx, `📋 Edit FAQ #${index+1}\n\n❓ Question: ${entry.question}\n💡 Answer: ${entry.answer}\n🌐 Lang: ${entry.lang}`, kb);
+    }
+
+    if (act === 'faq' && a === 'editq') {
+      const index = Number(b);
+      await db.setState(env.DB, 0, `faq_editq_${ctx.from.id}`, String(index));
+      return show(ctx, '📝 Enter new question:', new InlineKeyboard().text('✖️ Cancel', 'a:faq'));
+    }
+
+    if (act === 'faq' && a === 'edita') {
+      const index = Number(b);
+      await db.setState(env.DB, 0, `faq_edita_${ctx.from.id}`, String(index));
+      return show(ctx, '📝 Enter new answer:', new InlineKeyboard().text('✖️ Cancel', 'a:faq'));
+    }
+
+    if (act === 'faq' && a === 'del') {
+      const index = Number(b);
+      await db.deleteFAQEntry(env.DB, index);
+      return showAdminMenu(ctx, '✅ FAQ entry deleted.');
+    }
+
+    // ---- Groq Abuse Logs ----
+    if (act === 'faq' && a === 'logs') {
+      const logs = await db.getGroqAbuseLogs(env.DB, 20);
+      let text = '📋 Groq Abuse Logs (last 20):\n\n';
+      if (logs.length) {
+        logs.forEach((log, i) => {
+          const date = new Date(log.timestamp).toLocaleString();
+          text += `${i+1}. 👤 ${log.user_id} | ${date}\n   🚨 ${log.reason}\n   💬 User: ${log.user_message.slice(0, 100)}...\n   🤖 Bot: ${log.bot_response.slice(0, 100)}...\n\n`;
+        });
+      } else {
+        text += 'No abuse logs yet.';
+      }
+      return show(ctx, text, new InlineKeyboard().text('⬅️ Back', 'a:faq'));
+    }
+
+    // ---- Banned Users ----
+    if (act === 'faq' && a === 'banned') {
+      const banned = await db.getGroqBannedUsers(env.DB);
+      const kb = new InlineKeyboard();
+      banned.forEach((id) => {
+        kb.text(`🚫 ${id}`, `a:faq:unban:${id}`).row();
+      });
+      kb.text('⬅️ Back', 'a:faq');
+      let text = banned.length ? '🚫 Groq-Banned Users:\n\n' : 'No banned users.';
+      banned.forEach((id) => { text += `• ${id}\n`; });
+      return show(ctx, text, kb);
+    }
+
+    if (act === 'faq' && a === 'unban') {
+      const userId = Number(b);
+      await db.unbanGroqUser(env.DB, userId);
+      return showAdminMenu(ctx, `✅ User ${userId} unbanned from Groq.`);
     }
   });
 

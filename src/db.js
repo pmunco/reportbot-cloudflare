@@ -589,3 +589,109 @@ export async function saveTheme(db, chatId, date, theme, prompt, ts) {
      ON CONFLICT(chat_id) DO UPDATE SET date=excluded.date, theme=excluded.theme, prompt=excluded.prompt, created_at=excluded.created_at`
   ).bind(chatId, date, theme, prompt, ts).run();
 }
+
+// ==================== FAQ (v2.1) ====================
+
+export async function getFAQ(db) {
+  const existing = await db.getState(db, 0, 'faq_data');
+  return existing ? JSON.parse(existing) : [];
+}
+
+export async function setFAQ(db, faqArray) {
+  await db.setState(db, 0, 'faq_data', JSON.stringify(faqArray));
+}
+
+export async function addFAQEntry(db, question, answer, lang = 'fa') {
+  const faq = await getFAQ(db);
+  faq.push({ question, answer, lang, created_at: Date.now() });
+  await setFAQ(db, faq);
+}
+
+export async function updateFAQEntry(db, index, question, answer, lang) {
+  const faq = await getFAQ(db);
+  if (index >= 0 && index < faq.length) {
+    faq[index] = { question, answer, lang, updated_at: Date.now() };
+    await setFAQ(db, faq);
+  }
+}
+
+export async function deleteFAQEntry(db, index) {
+  const faq = await getFAQ(db);
+  if (index >= 0 && index < faq.length) {
+    faq.splice(index, 1);
+    await setFAQ(db, faq);
+  }
+}
+
+// ==================== Groq Abuse Detection (v2.1) ====================
+
+export async function logGroqAbuse(db, userId, userMessage, botResponse, reason) {
+  const key = 'groq_abuse_log';
+  const existing = await db.getState(db, 0, key);
+  const logs = existing ? JSON.parse(existing) : [];
+  logs.unshift({
+    user_id: userId,
+    user_message: userMessage.slice(0, 500),
+    bot_response: botResponse?.slice(0, 500) || '',
+    reason,
+    timestamp: Date.now()
+  });
+  if (logs.length > 100) logs.pop();
+  await db.setState(db, 0, key, JSON.stringify(logs));
+}
+
+export async function getGroqAbuseLogs(db, limit = 20) {
+  const existing = await db.getState(db, 0, 'groq_abuse_log');
+  const logs = existing ? JSON.parse(existing) : [];
+  return logs.slice(0, limit);
+}
+
+export async function isGroqBanned(db, userId) {
+  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const banned = existing ? JSON.parse(existing) : [];
+  return banned.includes(userId);
+}
+
+export async function banGroqUser(db, userId) {
+  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const banned = existing ? JSON.parse(existing) : [];
+  if (!banned.includes(userId)) {
+    banned.push(userId);
+    await db.setState(db, 0, 'groq_banned_users', JSON.stringify(banned));
+  }
+}
+
+export async function unbanGroqUser(db, userId) {
+  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const banned = existing ? JSON.parse(existing) : [];
+  const filtered = banned.filter((id) => id !== userId);
+  await db.setState(db, 0, 'groq_banned_users', JSON.stringify(filtered));
+}
+
+export async function getGroqBannedUsers(db) {
+  const existing = await db.getState(db, 0, 'groq_banned_users');
+  return existing ? JSON.parse(existing) : [];
+}
+
+// ==================== Groq Chat History (v2.1) ====================
+
+export async function addGroqChatMessage(db, userId, role, content) {
+  const key = `groq_chat_${userId}`;
+  const existing = await db.getState(db, 0, key);
+  const messages = existing ? JSON.parse(existing) : [];
+  messages.push({ role, content: content.slice(0, 1000), timestamp: Date.now() });
+  // Keep last 20 messages for context
+  if (messages.length > 20) messages.shift();
+  await db.setState(db, 0, key, JSON.stringify(messages));
+}
+
+export async function getGroqChatHistory(db, userId) {
+  const key = `groq_chat_${userId}`;
+  const existing = await db.getState(db, 0, key);
+  return existing ? JSON.parse(existing) : [];
+}
+
+export async function clearGroqChatHistory(db, userId) {
+  const key = `groq_chat_${userId}`;
+  await db.delState(db, 0, key);
+}
