@@ -710,3 +710,115 @@ export async function setCustomRules(db, rules) {
 export async function resetCustomRules(db) {
   await db.delState(db, 0, 'custom_rules');
 }
+
+// ==================== Vocabulary Suggestions for Admin (v2.1) ====================
+
+export async function addVocabSuggestion(db, suggestion) {
+  const key = 'vocab_suggestions_pending';
+  const existing = await db.getState(db, 0, key);
+  const suggestions = existing ? JSON.parse(existing) : [];
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  suggestions.unshift({ id, ...suggestion, created_at: Date.now() });
+  // Keep last 500
+  if (suggestions.length > 500) suggestions.length = 500;
+  await db.setState(db, 0, key, JSON.stringify(suggestions));
+  return id;
+}
+
+export async function getPendingVocabSuggestions(db) {
+  const key = 'vocab_suggestions_pending';
+  const existing = await db.getState(db, 0, key);
+  return existing ? JSON.parse(existing) : [];
+}
+
+export async function getApprovedVocabSuggestions(db) {
+  const key = 'vocab_suggestions_approved';
+  const existing = await db.getState(db, 0, key);
+  return existing ? JSON.parse(existing) : [];
+}
+
+export async function approveVocabSuggestion(db, suggestionId) {
+  const pendingKey = 'vocab_suggestions_pending';
+  const approvedKey = 'vocab_suggestions_approved';
+  
+  const pending = await getPendingVocabSuggestions(db);
+  const idx = pending.findIndex(s => s.id === suggestionId);
+  if (idx === -1) return false;
+  
+  const [suggestion] = pending.splice(idx, 1);
+  suggestion.approved_at = Date.now();
+  
+  const approved = await getApprovedVocabSuggestions(db);
+  approved.unshift(suggestion);
+  if (approved.length > 1000) approved.length = 1000;
+  
+  await db.setState(db, 0, pendingKey, JSON.stringify(pending));
+  await db.setState(db, 0, approvedKey, JSON.stringify(approved));
+  return true;
+}
+
+export async function rejectVocabSuggestion(db, suggestionId) {
+  const pendingKey = 'vocab_suggestions_pending';
+  const pending = await getPendingVocabSuggestions(db);
+  const idx = pending.findIndex(s => s.id === suggestionId);
+  if (idx === -1) return false;
+  
+  pending.splice(idx, 1);
+  await db.setState(db, 0, pendingKey, JSON.stringify(pending));
+  return true;
+}
+
+export async function getVocabSuggestionById(db, suggestionId) {
+  const pending = await getPendingVocabSuggestions(db);
+  return pending.find(s => s.id === suggestionId);
+}
+
+// ==================== Translation Tracking (v2.1) ====================
+
+export async function getTranslationRecord(db, messageId, lang) {
+  const key = `translation_${messageId}_${lang}`;
+  const existing = await db.getState(db, 0, key);
+  return existing ? JSON.parse(existing) : null;
+}
+
+export async function setTranslationRecord(db, messageId, lang, translation) {
+  const key = `translation_${messageId}_${lang}`;
+  const record = { translation, created_at: Date.now() };
+  await db.setState(db, 0, key, JSON.stringify(record));
+}
+
+export async function getUserTranslationCount(db, userId, since) {
+  const key = `translation_count_${userId}`;
+  const existing = await db.getState(db, 0, key);
+  if (!existing) return 0;
+  const data = JSON.parse(existing);
+  // Filter by time window
+  return data.filter(t => t >= since).length;
+}
+
+export async function incrementTranslationCount(db, userId) {
+  const key = `translation_count_${userId}`;
+  const existing = await db.getState(db, 0, key);
+  const data = existing ? JSON.parse(existing) : [];
+  data.push(Date.now());
+  // Keep last 1000
+  if (data.length > 1000) data.splice(0, data.length - 1000);
+  await db.setState(db, 0, key, JSON.stringify(data));
+}
+
+export async function getGroupTranslationCount(db, chatId, since) {
+  const key = `translation_count_group_${chatId}`;
+  const existing = await db.getState(db, 0, key);
+  if (!existing) return 0;
+  const data = JSON.parse(existing);
+  return data.filter(t => t >= since).length;
+}
+
+export async function incrementGroupTranslationCount(db, chatId) {
+  const key = `translation_count_group_${chatId}`;
+  const existing = await db.getState(db, 0, key);
+  const data = existing ? JSON.parse(existing) : [];
+  data.push(Date.now());
+  if (data.length > 1000) data.splice(0, data.length - 1000);
+  await db.setState(db, 0, key, JSON.stringify(data));
+}

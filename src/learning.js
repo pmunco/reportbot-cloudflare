@@ -21,6 +21,115 @@ export function shuffledOptions(correct, wrong, seed = 0) {
   return items;
 }
 
+// German effort validation by level
+const GERMAN_THRESHOLDS = {
+  A2: 0,      // A2: 0% - native language OK
+  EXCL: 0,    // Exclusive: 0% - native language OK
+  B1: 0.30,   // B1: 30% German words minimum
+  B2C1: 0.60, // B2/C1: 60% German words minimum
+};
+
+// Common German words and patterns for detection
+const GERMAN_INDICATORS = [
+  // Articles
+  'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einer', 'eines', 'einem', 'einen',
+  // Common verbs
+  'ich', 'du', 'er', 'sie', 'es', 'wir', 'ihr', 'Sie', 'bin', 'bist', 'ist', 'sind', 'war', 'warst', 'waren',
+  'habe', 'hast', 'hat', 'haben', 'hatte', 'hattest', 'hatten',
+  'werde', 'wirst', 'wird', 'werden', 'wurde', 'wurdest', 'wurden',
+  'kann', 'kannst', 'können', 'konnte', 'konntest', 'konnten',
+  'muss', 'musst', 'müssen', 'musste', 'musstest', 'mussten',
+  'will', 'willst', 'wollen', 'wollte', 'wolltest', 'wollten',
+  'soll', 'sollst', 'sollen', 'sollte', 'solltest', 'sollten',
+  'gehe', 'gehst', 'geht', 'gehen', 'ging', 'gingst', 'gingen',
+  'komme', 'kommst', 'kommt', 'kommen', 'kam', 'kamst', 'kamen',
+  'mache', 'machst', 'macht', 'machen', 'machte', 'machtest', 'machten',
+  'sehe', 'siehst', 'sieht', 'sehen', 'sah', 'saht', 'sahen',
+  'lese', 'liest', 'liest', 'lesen', 'las', 'last', 'lasen',
+  'schreibe', 'schreibst', 'schreibt', 'schreiben', 'schrieb', 'schriebst', 'schrieben',
+  'lerne', 'lernst', 'lernt', 'lernen', 'lernte', 'lerntest', 'lernten',
+  'verstehe', 'verstehst', 'versteht', 'verstehen', 'verstand', 'verstandest', 'verstanden',
+  'sage', 'sagst', 'sagt', 'sagen', 'sagte', 'sagtest', 'sagten',
+  'frage', 'fragst', 'fragt', 'fragen', 'fragte', 'fragtest', 'fragten',
+  'antworte', 'antwortest', 'antwortet', 'antworten', 'antwortete', 'antwortetest', 'antworteten',
+  // Common adjectives
+  'gut', 'schlecht', 'groß', 'klein', 'neu', 'alt', 'schön', 'hässlich', 'einfach', 'schwierig',
+  'wichtig', 'interessant', 'langweilig', 'müde', 'wach', 'glücklich', 'traurig',
+  // Common nouns
+  'haus', 'schule', 'arbeit', 'buch', 'zeit', 'tag', 'nacht', 'woche', 'monat', 'jahr',
+  'mann', 'frau', 'kind', 'freund', 'freundin', 'familie', 'eltern', 'mutter', 'vater',
+  'auto', 'bus', 'zug', 'flugzeug', 'fahrrad', 'straße', 'stadt', 'land',
+  'essen', 'trinken', 'wasser', 'brot', 'käse', 'fleisch', 'obst', 'gemüse',
+  // Common adverbs/prepositions
+  'und', 'oder', 'aber', 'denn', 'weil', 'dass', 'wenn', 'als', 'wie', 'wo', 'wann', 'warum',
+  'in', 'auf', 'unter', 'über', 'neben', 'hinter', 'vor', 'zwischen', 'bei', 'zu', 'von', 'für',
+  'mit', 'ohne', 'durch', 'gegen', 'um', 'an', 'am', 'im', 'vom', 'zum', 'zur',
+  'ich', 'mich', 'mir', 'du', 'dich', 'dir', 'er', 'ihn', 'ihm', 'sie', 'ihr', 'ihnen',
+  'wir', 'uns', 'ihr', 'euch', 'Sie', 'Ihnen',
+  // German-specific characters
+  'ä', 'ö', 'ü', 'ß'
+];
+
+function getGermanThreshold(level) {
+  return GERMAN_THRESHOLDS[level] ?? 0.30; // Default to B1 threshold
+}
+
+function calculateGermanRatio(text) {
+  if (!text || text.trim().length === 0) return 0;
+  
+  // Clean text: remove punctuation, numbers, URLs
+  const cleanText = text
+    .toLowerCase()
+    .replace(/[.,!?;:()\[\]{}"'\/\\|@#$%^&*_+=~`<>\-]/g, ' ')
+    .replace(/\d+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  
+  if (!cleanText) return 0;
+  
+  const words = cleanText.split(/\s+/).filter(w => w.length > 1);
+  if (words.length === 0) return 0;
+  
+  let germanCount = 0;
+  for (const word of words) {
+    // Check exact matches
+    if (GERMAN_INDICATORS.includes(word)) {
+      germanCount++;
+      continue;
+    }
+    // Check for German character patterns (umlauts, ß)
+    if (/[äöüß]/.test(word)) {
+      germanCount++;
+      continue;
+    }
+    // Check common German word endings
+    if (word.length > 3 && (
+      word.endsWith('ung') || word.endsWith('heit') || word.endsWith('keit') ||
+      word.endsWith('schaft') || word.endsWith('lich') || word.endsWith('bar') ||
+      word.endsWith('los') || word.endsWith('sam') || word.endsWith('haft') ||
+      word.endsWith('en') && word.length > 4 || // common verb endings
+      word.endsWith('er') && word.length > 3 || // common noun endings
+      word.endsWith('e') && word.length > 3 && /[bcdfghjklmnpqrstvwxyz]e$/.test(word)
+    )) {
+      germanCount++;
+      continue;
+    }
+    // Check for capitalized nouns (German capitalizes all nouns)
+    if (/^[A-ZÄÖÜ][a-zäöüß]+$/.test(word) && word.length > 2) {
+      germanCount++;
+      continue;
+    }
+  }
+  
+  return germanCount / words.length;
+}
+
+export function validateGermanEffort(text, level) {
+  const threshold = getGermanThreshold(level);
+  const ratio = calculateGermanRatio(text);
+  return { valid: ratio >= threshold, ratio, threshold };
+}
+
 export function registerLearning(bot, env, helpers) {
   const { gate, show, showMenu, isAdmin } = helpers;
   const guarded = (fn) => async (ctx) => {
@@ -78,15 +187,30 @@ export function registerLearning(bot, env, helpers) {
   }
 
   async function showPreview(ctx, draft, lang) {
+    // Parse explanations
+    let explanations = [];
+    try { explanations = JSON.parse(draft.explanations || '[]'); } catch {}
+    
+    let explanationText = '';
+    if (explanations.length > 0) {
+      explanationText = '\n\n📖 <b>Erklärungen:</b>\n';
+      explanations.forEach((exp, i) => {
+        explanationText += `${i+1}. <b>Fehler:</b> ${exp.error}\n   <b>Korrektur:</b> ${exp.correction}\n   <b>Erklärung:</b> ${exp.explanation}\n\n`;
+      });
+    }
+    
     const text = t(lang, 'report_preview', {
-      text: draft.revised, feedback: draft.feedback || t(lang, 'report_no_feedback'),
+      text: draft.revised, 
+      feedback: draft.feedback || t(lang, 'report_no_feedback'),
       theme: draft.related ? t(lang, 'report_theme_yes') : t(lang, 'report_theme_no'),
+      explanations: explanationText,
     });
+    
     if (ctx.callbackQuery) {
-      try { await ctx.editMessageText(text, { reply_markup: previewKeyboard(lang) }); return; }
+      try { await ctx.editMessageText(text, { reply_markup: previewKeyboard(lang), parse_mode: 'HTML' }); return; }
       catch { /* preview may be too long to edit; replace it below */ }
     }
-    await ctx.reply(text, { reply_markup: previewKeyboard(lang) });
+    await ctx.reply(text, { reply_markup: previewKeyboard(lang), parse_mode: 'HTML' });
   }
 
   async function revise(ctx, user, lang, original, instructions = '') {
@@ -97,10 +221,60 @@ export function registerLearning(bot, env, helpers) {
     const result = await ai.reviseReport(env, { text: original, level: group.level, lang, theme: theme?.theme, instructions });
     const ts = nowSec();
     const draft = { user_id: user.user_id, chat_id: group.chat_id, date: logic.todayTehran(), original,
-      revised: result.text, feedback: result.feedback, related: result.related ? 1 : 0, stage: 'preview', created_at: ts, updated_at: ts };
+      revised: result.text, feedback: result.feedback, related: result.related ? 1 : 0, stage: 'preview', 
+      explanations: JSON.stringify(result.explanations || []),
+      vocabulary: JSON.stringify(result.vocabulary || []),
+      created_at: ts, updated_at: ts };
     await db.saveDraft(env.DB, draft);
     await clearMode(user.user_id);
+    
+    // Send vocabulary suggestions to admin for confirmation (grouped by level)
+    if (result.vocabulary && result.vocabulary.length > 0) {
+      await sendVocabularyToAdmin(env, bot, group.level, result.vocabulary, user.user_id, original);
+    }
+    
     return showPreview(ctx, draft, lang);
+  }
+
+  async function sendVocabularyToAdmin(env, bot, level, vocabulary, userId, originalText) {
+    const levelGroup = level === 'EXCL' ? 'EXCL' : level;
+    const adminIds = helpers.adminIds();
+    if (adminIds.length === 0) return;
+    
+    for (const vocab of vocabulary) {
+      const suggestion = {
+        german: vocab.german,
+        meaning_fa: vocab.meaning_fa,
+        meaning_en: vocab.meaning_en,
+        meaning_de: vocab.meaning_de,
+        context: vocab.context,
+        level: levelGroup,
+        user_id: userId,
+        original_text: originalText.slice(0, 200)
+      };
+      
+      const suggestionId = await db.addVocabSuggestion(env.DB, suggestion);
+      
+      const kb = new InlineKeyboard()
+        .text('✅ Approve', `a:vocab:approve:${suggestionId}`)
+        .text('❌ Reject', `a:vocab:reject:${suggestionId}`);
+      
+      const msg = `📚 New vocabulary suggestion (${levelGroup})\n\n` +
+        `<b>German:</b> ${vocab.german}\n` +
+        `<b>🇮🇷 Persian:</b> ${vocab.meaning_fa}\n` +
+        `<b>🇬🇧 English:</b> ${vocab.meaning_en}\n` +
+        `<b>🇩🇪 German:</b> ${vocab.meaning_de}\n` +
+        `<b>Context:</b> ${vocab.context}\n\n` +
+        `<i>From user ${userId}</i>`;
+      
+      for (const adminId of adminIds) {
+        try {
+          await bot.api.sendMessage(adminId, msg, { parse_mode: 'HTML', reply_markup: kb });
+        } catch (e) {
+          console.error('vocab admin notification failed', adminId, e);
+        }
+      }
+    }
   }
 
   bot.callbackQuery('r:revise', guarded(async (ctx, user, lang) => {
@@ -245,6 +419,25 @@ export function registerLearning(bot, env, helpers) {
     if (!mode) return false;
     if (text.length > MAX_DRAFT) { await ctx.reply(t(lang, 'report_too_long', { max: MAX_DRAFT })); return true; }
     if (!['draft', 'edit', 'revise'].includes(mode)) return false;
+    
+    // Validate German effort for new drafts and edits (not for revisions with instructions)
+    if (mode === 'draft' || mode === 'edit') {
+      const group = await db.getUserGroup(env.DB, user.user_id);
+      if (group) {
+        const validation = validateGermanEffort(text, group.level);
+        if (!validation.valid) {
+          const thresholdPct = Math.round(validation.threshold * 100);
+          const ratioPct = Math.round(validation.ratio * 100);
+          await ctx.reply(t(lang, 'report_low_german', { 
+            level: group.level, 
+            threshold: thresholdPct, 
+            ratio: ratioPct 
+          }));
+          return true; // Handled - user needs to rewrite
+        }
+      }
+    }
+    
     try {
       if (mode === 'revise') {
         const draft = await current(user.user_id);

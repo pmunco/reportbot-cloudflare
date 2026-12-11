@@ -201,6 +201,75 @@ export function registerPrivate(bot, env, learning) {
   bot.callbackQuery('prompt', guarded((ctx, user, lang) =>
     sendPrompt(ctx.api, env.DB, ctx.from.id, lang, user.level)));
 
+  // Translation commands
+  async function handleTranslate(ctx, targetLang) {
+    const lang = ctx.from?.language_code?.startsWith('de') ? 'de' : 
+                 ctx.from?.language_code?.startsWith('fa') ? 'fa' : 'en';
+    
+    if (!ctx.message?.reply_to_message) {
+      return ctx.reply(t(lang, 'translate_usage'));
+    }
+    
+    const sourceMsg = ctx.message.reply_to_message;
+    const sourceText = sourceMsg.text || sourceMsg.caption || '';
+    if (!sourceText) {
+      return ctx.reply(t(lang, 'translate_no_text'));
+    }
+    
+    const langLabel = targetLang === 'en' ? 'English' : 'Persian';
+    const targetLangCode = targetLang === 'en' ? 'en' : 'fa';
+    
+    // Check deduplication (24h Tehran day)
+    const existing = await db.getTranslationRecord(env.DB, sourceMsg.message_id, targetLangCode);
+    if (existing) {
+      return ctx.reply(t(lang, 'translate_already', { lang: langLabel, translation: existing.translation }));
+    }
+    
+    // Rate limits
+    const now = DateTime.now().setZone('Asia/Tehran');
+    const tehranDayStart = now.startOf('day').toMillis();
+    const tehranHourStart = now.startOf('hour').toMillis();
+    
+    const [userCount, groupCount, dayCount] = await Promise.all([
+      db.getUserTranslationCount(env.DB, ctx.from.id, tehranDayStart),
+      (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') 
+        ? db.getGroupTranslationCount(env.DB, ctx.chat.id, tehranHourStart)
+        : Promise.resolve(0),
+      db.getUserTranslationCount(env.DB, ctx.from.id, tehranDayStart)
+    ]);
+    
+    if (userCount >= 10) {
+      return ctx.reply(t(lang, 'translate_rate_limit_minute'));
+    }
+    if (groupCount >= 50) {
+      return ctx.reply(t(lang, 'translate_rate_limit_hour'));
+    }
+    if (dayCount >= 200) {
+      return ctx.reply(t(lang, 'translate_rate_limit_day'));
+    }
+    
+    await ctx.reply(t(lang, 'translate_working', { lang: langLabel }));
+    
+    try {
+      const translation = await ai.translateMessage(env, sourceText, targetLangCode);
+      
+      // Save record
+      await db.setTranslationRecord(env.DB, sourceMsg.message_id, targetLangCode, translation);
+      await db.incrementTranslationCount(env.DB, ctx.from.id);
+      if (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') {
+        await db.incrementGroupTranslationCount(env.DB, ctx.chat.id);
+      }
+      
+      return ctx.reply(t(lang, 'translate_result', { lang: langLabel, translation }), { parse_mode: 'HTML' });
+    } catch (e) {
+      console.error('Translation failed', e);
+      return ctx.reply(t(lang, 'translate_failed'));
+    }
+  }
+  
+  bot.command('translate-e', (ctx) => handleTranslate(ctx, 'en'));
+  bot.command('translate-f', (ctx) => handleTranslate(ctx, 'fa'));
+
   // ---------- onboarding ----------
   bot.chatType('private').command('start', async (ctx) => {
     const user = await getUser(ctx);
@@ -1213,6 +1282,95 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
     if (act === 'ai' && a === 'dismiss') {
       const userId = Number(b);
       return showAdminMenu(ctx, `✅ Alert for user ${userId} dismissed.`);
+    }
+
+    // ---- Vocabulary Admin ----
+    if (act === 'vocab') {
+      const pending = await db.getPendingVocabSuggestions(env.DB);
+      const kb = new InlineKeyboard()
+        .text(t('en', 'vocab_level_a2'), 'a:vocab:level:A2')
+        .text(t('en', 'vocab_level_b1'), 'a:vocab:level:B1')
+        .row()
+        .text(t('en', 'vocab_level_b2c1'), 'a:vocab:level:B2C1')
+        .text(t('en', 'vocab_level_a2') + ' (EXCL)', 'a:vocab:level:EXCL')
+        .row()
+        .text(t('en', 'b_view_approved'), 'a:vocab:approved')
+        .row()
+        .text('⬅️ Admin panel', 'a:menu');
+      let text = t('en', 'vocab_pending_title') + '\n\n';
+      if (pending.length) {
+        text += `Total: ${pending.length} pending\n\n`;
+      } else {
+        text += t('en', 'vocab_empty') + '\n\n';
+      }
+      text += 'Select a level to view suggestions:';
+      return show(ctx, text, kb);
+    }
+
+    if (act === 'vocab' && a === 'level') {
+      const level = b;
+      const pending = await db.getPendingVocabSuggestions(env.DB);
+      const filtered = pending.filter(s => s.level === level);
+      const kb = new InlineKeyboard();
+      for (const s of filtered) {
+        kb.text(`🇩🇪 ${s.german} → 🇮🇷 ${s.meaning_fa}`, `a:vocab:view:${s.id}`).row();
+      }
+      kb.text('⬅️ Back', 'a:vocab');
+      let text = `📚 <b>${level} suggestions:</b>\n\n`;
+      if (filtered.length) {
+        filtered.forEach((s, i) => {
+          text += `${i+1}. <b>${s.german}</b> → 🇮🇷 ${s.meaning_fa} | 🇬🇧 ${s.meaning_en} | 🇩🇪 ${s.meaning_de}\n`;
+          text += `   <i>Context: ${s.context}</i>\n`;
+          text += `   <i>From user ${s.user_id}</i>\n\n`;
+        });
+      } else {
+        text += t('en', 'vocab_empty');
+      }
+      return show(ctx, text, kb, { parse_mode: 'HTML' });
+    }
+
+    if (act === 'vocab' && a === 'view') {
+      const suggestion = await db.getVocabSuggestionById(env.DB, b);
+      if (!suggestion) return showAdminMenu(ctx, 'Suggestion not found.');
+      const kb = new InlineKeyboard()
+        .text(t('en', 'b_approve'), `a:vocab:approve:${suggestion.id}`)
+        .text(t('en', 'b_reject'), `a:vocab:reject:${suggestion.id}`)
+        .row()
+        .text('⬅️ Back', `a:vocab:level:${suggestion.level}`);
+      const text = `📚 <b>Vocabulary Suggestion</b>\n\n` +
+        `<b>${t('en', 'vocab_word')}:</b> ${suggestion.german}\n` +
+        `<b>${t('en', 'vocab_meaning_fa')}:</b> ${suggestion.meaning_fa}\n` +
+        `<b>${t('en', 'vocab_meaning_en')}:</b> ${suggestion.meaning_en}\n` +
+        `<b>${t('en', 'vocab_meaning_de')}:</b> ${suggestion.meaning_de}\n` +
+        `<b>${t('en', 'vocab_context')}:</b> ${suggestion.context}\n` +
+        `<b>${t('en', 'vocab_user')}:</b> ${suggestion.user_id}\n` +
+        `<b>Level:</b> ${suggestion.level}\n`;
+      return show(ctx, text, kb, { parse_mode: 'HTML' });
+    }
+
+    if (act === 'vocab' && a === 'approve') {
+      await db.approveVocabSuggestion(env.DB, b);
+      return showAdminMenu(ctx, t('en', 'vocab_approved'));
+    }
+
+    if (act === 'vocab' && a === 'reject') {
+      await db.rejectVocabSuggestion(env.DB, b);
+      return showAdminMenu(ctx, t('en', 'vocab_rejected'));
+    }
+
+    if (act === 'vocab' && a === 'approved') {
+      const approved = await db.getApprovedVocabSuggestions(env.DB);
+      const kb = new InlineKeyboard().text('⬅️ Back', 'a:vocab');
+      let text = t('en', 'vocab_approved_title') + '\n\n';
+      if (approved.length) {
+        approved.slice(0, 20).forEach((s, i) => {
+          text += `${i+1}. <b>${s.german}</b> → 🇮🇷 ${s.meaning_fa} | 🇬🇧 ${s.meaning_en} | 🇩🇪 ${s.meaning_de}\n`;
+        });
+        if (approved.length > 20) text += `\n... and ${approved.length - 20} more`;
+      } else {
+        text += 'No approved vocabulary yet.';
+      }
+      return show(ctx, text, kb, { parse_mode: 'HTML' });
     }
 
     // ---- Rules Editing ----
