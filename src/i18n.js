@@ -15,30 +15,30 @@ const S = {
     en: `📜 Rules
 
 1. Only German in the group. Persian/Arabic messages are deleted automatically.
-2. Post a daily report with the tag #bericht (minimum length applies).
-3. Your report does NOT have to be perfect – the point is to learn. Write it yourself first, then check and correct it with an AI and post the corrected, perfect version as your report.
-4. Send /prompt to me in this chat to get a ready-made prompt for the AI.
-5. Copied reports are rejected.
+2. Write your daily report in private chat: tap «Write report», send your draft, review the AI revision, confirm to post.
+3. Your report does NOT have to be perfect – the point is to learn. Write it yourself first, then let the AI revise it into natural German.
+4. Use /dictionary &lt;word&gt; to suggest vocabulary for quizzes (admin approval required).
+5. Copied reports are rejected (checked against last 30 days).
 6. Your invite link is personal and valid for 1 hour. Anyone who joins without it is removed.
 7. Be respectful.
 8. Problems? Use «Contact admin» in the menu (or /support).`,
     de: `📜 Regeln
 
 1. In der Gruppe nur Deutsch. Persische/arabische Nachrichten werden automatisch gelöscht.
-2. Poste täglich einen Bericht mit dem Tag #bericht (Mindestlänge beachten).
-3. Dein Bericht muss NICHT perfekt sein – es geht ums Lernen. Schreibe ihn zuerst selbst, lass ihn dann von einer KI prüfen und korrigieren und poste die korrigierte, perfekte Version als deinen Bericht.
-4. Schicke mir /prompt in diesem Chat, dann bekommst du einen fertigen Prompt für die KI.
-5. Kopierte Berichte werden abgelehnt.
+2. Schreibe deinen täglichen Bericht im privaten Chat: tippe auf „Bericht schreiben“, sende deinen Entwurf, prüfe die KI-Überarbeitung, bestätige zum Veröffentlichen.
+3. Dein Bericht muss NICHT perfekt sein – es geht ums Lernen. Schreibe ihn zuerst selbst, lass ihn dann von der KI in natürliches Deutsch überarbeiten.
+4. Nutze /dictionary &lt;Wort&gt; um Vokabeln für Quizze vorzuschlagen (Admin-Freigabe nötig).
+5. Kopierte Berichte werden abgelehnt (Prüfung gegen letzte 30 Tage).
 6. Dein Einladungslink ist persönlich und 1 Stunde gültig. Wer ohne ihn beitritt, wird entfernt.
 7. Sei respektvoll.
 8. Probleme? Nutze «Admin kontaktieren» im Menü (oder /support).`,
     fa: `📜 قوانین
 
 ۱. در گروه فقط آلمانی بنویسید. پیام‌های فارسی/عربی به‌طور خودکار حذف می‌شوند.
-۲. هر روز یک گزارش با هشتگ #bericht ارسال کنید (حداقل طول رعایت شود).
-۳. گزارش شما لازم نیست بی‌نقص باشد – هدف یادگیری است. ابتدا خودتان آن را بنویسید، سپس با هوش مصنوعی بررسی و اصلاح کنید و نسخهٔ اصلاح‌شدهٔ کامل را به‌عنوان گزارش ارسال کنید.
-۴. در همین چت /prompt را برای من بفرستید تا یک پرامپت آمادهٔ هوش مصنوعی دریافت کنید.
-۵. گزارش‌های کپی‌شده رد می‌شوند.
+۲. گزارش روزانه‌تان را در چت خصوصی بنویسید: روی «نوشتن گزارش» بزنید، پیش‌نویس بفرستید، بازنویسی هوش مصنوعی را ببینید، برای انتشار تأیید کنید.
+۳. گزارش شما لازم نیست بی‌نقص باشد – هدف یادگیری است. ابتدا خودتان بنویسید، سپس به هوش مصنوعی بگذارید به آلمانی طبیعی بازنویسی کند.
+۴. از /dictionary &lt;واژه&gt; برای پیشنهاد واژه برای کویزها استفاده کنید (تأیید ادمین لازم است).
+۵. گزارش‌های کپی‌شده رد می‌شوند (بررسی در ۳۰ روز اخیر).
 ۶. لینک دعوت شما شخصی است و فقط ۱ ساعت اعتبار دارد. هر کسی بدون آن وارد شود حذف می‌شود.
 ۷. محترمانه رفتار کنید.
 ۸. مشکل دارید؟ از «تماس با ادمین» در منو استفاده کنید (یا /support).`,
@@ -197,6 +197,44 @@ const S = {
   rem_off: { en: '✅ Reminders are now off.', de: '✅ Erinnerungen sind jetzt aus.', fa: '✅ یادآوری خاموش شد.' },
   cancelled: { en: '✖️ Cancelled.', de: '✖️ Abgebrochen.', fa: '✖️ لغو شد.' },
 
+  b_report: { en: '✍️ Write report', de: '✍️ Bericht schreiben', fa: '✍️ نوشتن گزارش' },
+  b_theme: { en: '💡 Today’s theme', de: '💡 Heutiges Thema', fa: '💡 موضوع امروز' },
+  report_no_group: { en: 'Join a group before writing a report.', de: 'Tritt zuerst einer Gruppe bei, um einen Bericht zu schreiben.', fa: 'برای نوشتن گزارش ابتدا وارد یک گروه شوید.' },
+  report_already: { en: 'ℹ️ You already have a report for today.', de: 'ℹ️ Du hast heute schon einen Bericht.', fa: 'ℹ️ گزارش امروز شما قبلاً ثبت شده است.' },
+  report_ask: { en: '✍️ Send your report draft now (German, Persian, or English). I will revise it into natural German and show a preview. Nothing is posted without your confirmation.', de: '✍️ Schicke jetzt deinen Berichtsentwurf. Ich korrigiere ihn und zeige dir eine Vorschau. Ohne deine Bestätigung wird nichts veröffentlicht.', fa: '✍️ پیش‌نویس گزارش خود را ارسال کنید. من آن را اصلاح می‌کنم و پیش‌نمایش می‌دهم. بدون تأیید شما چیزی منتشر نمی‌شود.' },
+  report_working: { en: '🤖 Revising your report…', de: '🤖 Dein Bericht wird überarbeitet…', fa: '🤖 در حال اصلاح گزارش…' },
+  report_preview: { en: '📝 Preview\n\n{text}\n\n💬 AI feedback: {feedback}\n{theme}\n\nConfirm to post it to your group.', de: '📝 Vorschau\n\n{text}\n\n💬 KI-Feedback: {feedback}\n{theme}\n\nBestätige, um ihn in deiner Gruppe zu veröffentlichen.', fa: '📝 پیش‌نمایش\n\n{text}\n\n💬 بازخورد هوش مصنوعی: {feedback}\n{theme}\n\nبرای انتشار در گروه تأیید کنید.' },
+  report_no_feedback: { en: 'Looks good.', de: 'Sieht gut aus.', fa: 'خوب است.' },
+  report_theme_yes: { en: '💡 Related to today’s theme: +10 points when posted.', de: '💡 Passend zum heutigen Thema: +10 Punkte beim Veröffentlichen.', fa: '💡 مرتبط با موضوع امروز: پس از انتشار +۱۰ امتیاز.' },
+  report_theme_no: { en: '💡 No theme bonus. Your report can still be posted.', de: '💡 Kein Themenbonus. Der Bericht kann trotzdem veröffentlicht werden.', fa: '💡 بدون امتیاز موضوع. با این حال می‌توانید گزارش را منتشر کنید.' },
+  b_confirm_report: { en: '✅ Confirm and post', de: '✅ Bestätigen und posten', fa: '✅ تأیید و انتشار' },
+  b_revise_report: { en: '🔁 Revise with instructions', de: '🔁 Mit Anweisungen überarbeiten', fa: '🔁 اصلاح با راهنمایی' },
+  b_edit_report: { en: '✏️ Replace draft', de: '✏️ Entwurf ersetzen', fa: '✏️ جایگزینی پیش‌نویس' },
+  b_discard_report: { en: '🗑 Discard', de: '🗑 Verwerfen', fa: '🗑 حذف' },
+  report_revise_ask: { en: 'What should the AI change? Send your instructions now.', de: 'Was soll die KI ändern? Schicke jetzt deine Anweisungen.', fa: 'هوش مصنوعی چه چیزی را تغییر دهد؟ راهنمایی خود را ارسال کنید.' },
+  report_edit_ask: { en: 'Send your replacement draft. It will be checked by AI again.', de: 'Schicke deinen neuen Entwurf. Die KI prüft ihn erneut.', fa: 'پیش‌نویس جایگزین را ارسال کنید تا دوباره بررسی شود.' },
+  report_discarded: { en: '🗑 Draft discarded.', de: '🗑 Entwurf verworfen.', fa: '🗑 پیش‌نویس حذف شد.' },
+  report_expired: { en: '⌛ This draft expired. Please start a new report.', de: '⌛ Dieser Entwurf ist abgelaufen. Bitte beginne einen neuen Bericht.', fa: '⌛ این پیش‌نویس منقضی شد. لطفاً گزارش جدیدی شروع کنید.' },
+  report_too_long: { en: 'Your draft is too long. Maximum: {max} characters.', de: 'Dein Entwurf ist zu lang. Maximum: {max} Zeichen.', fa: 'پیش‌نویس بسیار طولانی است. حداکثر: {max} نویسه.' },
+  report_short: { en: '⚠️ The revised report is too short ({length}/{limit} characters). Replace the draft and try again.', de: '⚠️ Der überarbeitete Bericht ist zu kurz ({length}/{limit} Zeichen). Ersetze den Entwurf und versuche es erneut.', fa: '⚠️ گزارش اصلاح‌شده خیلی کوتاه است ({length}/{limit} نویسه). پیش‌نویس را جایگزین کنید.' },
+  report_copy: { en: '❌ This text matches an earlier report. Please replace the draft with your own new text.', de: '❌ Dieser Text entspricht einem früheren Bericht. Bitte ersetze ihn durch deinen eigenen neuen Text.', fa: '❌ این متن با گزارش قبلی یکسان است. لطفاً متن جدید خودتان را ارسال کنید.' },
+  report_sent: { en: '✅ Posted to {group}.{bonus}', de: '✅ In {group} veröffentlicht.{bonus}', fa: '✅ در {group} منتشر شد.{bonus}' },
+  report_bonus: { en: ' 💡 +10 theme bonus points!', de: ' 💡 +10 Themen-Bonuspunkte!', fa: ' 💡 +۱۰ امتیاز موضوع!' },
+  report_start_hint: { en: 'Use “Write report” in the private menu.', de: 'Nutze „Bericht schreiben“ im privaten Menü.', fa: 'از «نوشتن گزارش» در منوی خصوصی استفاده کنید.' },
+  ai_unavailable: { en: '⚠️ AI is temporarily unavailable. Your draft was not posted. Please try again.', de: '⚠️ Die KI ist vorübergehend nicht erreichbar. Dein Entwurf wurde nicht veröffentlicht. Bitte versuche es erneut.', fa: '⚠️ هوش مصنوعی موقتاً در دسترس نیست. گزارش منتشر نشد. لطفاً دوباره تلاش کنید.' },
+  theme_current: { en: '💡 Today’s theme: {theme}\n{prompt}\n\nRelated reports earn +10 bonus points.', de: '💡 Heutiges Thema: {theme}\n{prompt}\n\nPassende Berichte erhalten +10 Bonuspunkte.', fa: '💡 موضوع امروز: {theme}\n{prompt}\n\nگزارش‌های مرتبط +۱۰ امتیاز دریافت می‌کنند.' },
+  theme_none: { en: 'Today’s theme has not been generated yet.', de: 'Das heutige Thema wurde noch nicht erstellt.', fa: 'موضوع امروز هنوز ساخته نشده است.' },
+  quiz_question: { en: '📚 Daily vocabulary quiz\nWhat does “{word}” mean?', de: '📚 Tägliches Wortschatzquiz\nWas bedeutet „{word}“?', fa: '📚 آزمون واژگان روزانه\nمعنی «{word}» چیست؟' },
+  quiz_correct: { en: '✅ Correct!', de: '✅ Richtig!', fa: '✅ درست است!' },
+  quiz_wrong: { en: '❌ Not quite. Correct answer: {answer}\nYou can still post your report.', de: '❌ Nicht ganz. Richtige Antwort: {answer}\nDu kannst deinen Bericht trotzdem veröffentlichen.', fa: '❌ درست نبود. پاسخ صحیح: {answer}\nبا این حال می‌توانید گزارش خود را منتشر کنید.' },
+  quiz_correct_short: { en: 'Correct!', de: 'Richtig!', fa: 'درست!' },
+  quiz_wrong_short: { en: 'Not quite', de: 'Nicht ganz', fa: 'نادرست' },
+  quiz_expired: { en: 'This question is no longer active.', de: 'Diese Frage ist nicht mehr aktiv.', fa: 'این پرسش دیگر فعال نیست.' },
+  dictionary_usage: { en: 'Use /dictionary Haus, or reply to a message with /dictionary.', de: 'Nutze /dictionary Haus oder antworte auf eine Nachricht mit /dictionary.', fa: 'از /dictionary Haus استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید.' },
+  dictionary_too_long: { en: 'Please submit one word or a short expression (120 characters maximum).', de: 'Bitte nur ein Wort oder einen kurzen Ausdruck senden (maximal 120 Zeichen).', fa: 'لطفاً یک واژه یا عبارت کوتاه ارسال کنید (حداکثر ۱۲۰ نویسه).' },
+  dictionary_working: { en: '🤖 Preparing translations for admin review…', de: '🤖 Übersetzungen für die Admin-Prüfung werden vorbereitet…', fa: '🤖 در حال آماده‌سازی ترجمه‌ها برای بررسی ادمین…' },
+  dictionary_sent: { en: '✅ Sent to the admins for approval.', de: '✅ Zur Genehmigung an die Admins gesendet.', fa: '✅ برای تأیید به ادمین‌ها ارسال شد.' },
+
   b_faq: { en: '❓ FAQ', de: '❓ FAQ', fa: '❓ پرسش‌های متداول' },
   b_leave_queue: { en: '❌ Leave queue', de: '❌ Warteschlange verlassen', fa: '❌ خروج از صف' },
   b_resend: { en: '🔁 Send link again', de: '🔁 Link erneut senden', fa: '🔁 ارسال دوباره لینک' },
@@ -227,10 +265,10 @@ Menu → «Choose level». If a seat is free you get a personal link (valid for 
 Every link works once, only for you, for 1 hour. Request a new one in the menu.
 
 3. Why was my report rejected?
-It needs the #bericht tag and the minimum length, and it must not be a copy of an earlier report.
+It must meet the minimum length and not be a copy of an earlier report (checked against last 30 days). Reports are now submitted via private chat «Write report» button.
 
 4. Does my report have to be perfect?
-No. Write it yourself, correct it with an AI (/prompt) and post the corrected version.
+No. Write it yourself in private chat, the AI revises it into natural German, you review and confirm to post.
 
 5. Can I change my level?
 Yes, once a week: menu → «Change level».
@@ -244,7 +282,10 @@ The admin can excuse a day (e.g. illness). It doesn't count as missed and keeps 
 8. How do I leave the queue?
 Menu → «Queue position» → «Leave queue».
 
-9. I have another problem.
+9. How do I suggest vocabulary for quizzes?
+Use /dictionary &lt;word&gt; or reply to a message with /dictionary. Admins approve/reject suggestions.
+
+10. I have another problem.
 Menu → «Contact admin» (or /support).`,
     de: `❓ FAQ
 
@@ -255,10 +296,10 @@ Menü → «Niveau wählen». Ist ein Platz frei, bekommst du einen persönliche
 Jeder Link gilt nur einmal, nur für dich und 1 Stunde. Fordere im Menü einen neuen an.
 
 3. Warum wurde mein Bericht abgelehnt?
-Er braucht den Tag #bericht und die Mindestlänge und darf keine Kopie eines früheren Berichts sein.
+Er muss die Mindestlänge erfüllen und darf keine Kopie eines früheren Berichts sein (Prüfung gegen letzte 30 Tage). Berichte werden jetzt über den privaten Chat-Button „Bericht schreiben“ eingereicht.
 
 4. Muss mein Bericht perfekt sein?
-Nein. Schreibe ihn selbst, korrigiere ihn mit einer KI (/prompt) und poste die korrigierte Version.
+Nein. Schreibe ihn im privaten Chat, die KI überarbeitet ihn zu natürlichem Deutsch, du prüfst und bestätigst zum Veröffentlichen.
 
 5. Kann ich mein Niveau wechseln?
 Ja, einmal pro Woche: Menü → «Niveau wechseln».
@@ -272,7 +313,10 @@ Der Admin kann einen Tag entschuldigen (z. B. Krankheit). Er zählt nicht als ve
 8. Wie verlasse ich die Warteschlange?
 Menü → «Warteposition» → «Warteschlange verlassen».
 
-9. Ich habe ein anderes Problem.
+9. Wie schlage ich Vokabeln für Quizze vor?
+Nutze /dictionary &lt;Wort&gt; oder antworte auf eine Nachricht mit /dictionary. Admins genehmigen/lehnen ab.
+
+10. Ich habe ein anderes Problem.
 Menü → «Admin kontaktieren» (oder /support).`,
     fa: `❓ پرسش‌های متداول
 
@@ -283,10 +327,10 @@ Menü → «Admin kontaktieren» (oder /support).`,
 هر لینک فقط یک‌بار، فقط برای خودتان و ۱ ساعت معتبر است. از منو لینک جدید بگیرید.
 
 ۳. چرا گزارشم رد شد؟
-گزارش باید هشتگ #bericht و حداقل طول را داشته باشد و کپی گزارش قبلی نباشد.
+گزارش باید حداقل طول را داشته باشد و کپی گزارش قبلی نباشد (بررسی در ۳۰ روز اخیر). گزارش‌ها اکنون از طریق دکمه «نوشتن گزارش» در چت خصوصی ارسال می‌شوند.
 
 ۴. آیا گزارشم باید بی‌نقص باشد؟
-نه. خودتان بنویسید، با هوش مصنوعی اصلاح کنید (/prompt) و نسخهٔ اصلاح‌شده را ارسال کنید.
+نه. خودتان در چت خصوصی بنویسید، هوش مصنوعی آن را به آلمانی طبیعی بازنویسی می‌کند، شما بررسی و برای انتشار تأیید می‌کنید.
 
 ۵. می‌توانم سطحم را عوض کنم؟
 بله، هفته‌ای یک بار: منو ← «تغییر سطح».
@@ -300,7 +344,10 @@ Menü → «Admin kontaktieren» (oder /support).`,
 ۸. چطور از صف خارج شوم؟
 منو ← «جایگاه در صف» ← «خروج از صف».
 
-۹. مشکل دیگری دارم.
+۹. چطور واژه برای کویزها پیشنهاد دهم؟
+از /dictionary &lt;واژه&gt; استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید. ادمین‌ها پیشنهادها را تأیید/رد می‌کنند.
+
+۱۰. مشکل دیگری دارم.
 منو ← «تماس با ادمین» (یا /support).`,
   },
 
@@ -310,7 +357,8 @@ Menü → «Admin kontaktieren» (oder /support).`,
 /help – this help
 /rules – show the rules again
 /faq – frequently asked questions
-/prompt – AI prompt to correct your report
+/report – start writing a report (private chat)
+/dictionary – suggest a word for vocabulary quizzes
 /support – message the admin (private chat)
 /status – show the 7-day status grid (inside a group)
 /flag – reply to a report with it to flag it (3 flags invalidate it)
@@ -322,7 +370,8 @@ Everything else works with the buttons in the private chat with me. Commands are
 /help – diese Hilfe
 /rules – Regeln erneut anzeigen
 /faq – häufige Fragen
-/prompt – KI-Prompt zum Korrigieren deines Berichts
+/report – Bericht schreiben (privater Chat)
+/dictionary – Wort für Vokabelquiz vorschlagen
 /support – Nachricht an den Admin (privater Chat)
 /status – 7-Tage-Übersicht anzeigen (in einer Gruppe)
 /flag – als Antwort auf einen Bericht, um ihn zu melden (3 Meldungen machen ihn ungültig)
@@ -334,7 +383,8 @@ Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschr
 /help – همین راهنما
 /rules – نمایش دوبارهٔ قوانین
 /faq – پرسش‌های متداول
-/prompt – پرامپت هوش مصنوعی برای اصلاح گزارش
+/report – نوشتن گزارش (چت خصوصی)
+/dictionary – واژه برای کویز واژگان پیشنهاد دادن
 /support – پیام به ادمین (چت خصوصی)
 /status – نمایش جدول ۷ روزه (داخل گروه)
 /flag – روی یک گزارش ریپلای کنید تا گزارش شود (۳ گزارش، آن را باطل می‌کند)

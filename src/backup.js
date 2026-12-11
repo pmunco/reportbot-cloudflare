@@ -5,6 +5,7 @@ const TABLES = [
   'groups', 'members', 'level_groups', 'users', 'queue',
   'reports', 'flags', 'excuses', 'settings',
   'bot_state', 'support_messages', 'broadcasts',
+  'report_drafts', 'dictionary_suggestions', 'quiz_questions', 'quiz_answers', 'themes',
 ];
 // transient conversation states inside bot_state
 const SKIP_STATE = /^(support_|reply_|bcast_|bcdraft_|last_|lock_)/;

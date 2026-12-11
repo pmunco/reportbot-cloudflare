@@ -32,17 +32,17 @@ export async function getActiveMembers(db, chatId) {
   return result.results || [];
 }
 
-export async function saveReport(db, chatId, userId, date, text, textHash, createdAt) {
+export async function saveReport(db, chatId, userId, date, text, textHash, createdAt, themeBonus = 0, messageId = null) {
   // Delete any invalid reports for this user on this date
   await db.prepare(
     'DELETE FROM reports WHERE chat_id = ? AND user_id = ? AND date = ? AND valid = 0'
   ).bind(chatId, userId, date).run();
-  
+
   // Try to insert
   const result = await db.prepare(
-    'INSERT INTO reports (chat_id, user_id, date, text, text_hash, created_at, valid) VALUES (?, ?, ?, ?, ?, ?, 1)'
-  ).bind(chatId, userId, date, text, textHash, createdAt).run();
-  
+    'INSERT INTO reports (chat_id, user_id, date, text, text_hash, created_at, valid, theme_bonus, message_id) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)'
+  ).bind(chatId, userId, date, text, textHash, createdAt, themeBonus, messageId).run();
+
   return result.meta.changes > 0;
 }
 
@@ -426,4 +426,166 @@ export async function updateBroadcast(db, id, lastUserId, sentInc, failedInc, st
 
 export async function getBroadcast(db, id) {
   return await db.prepare('SELECT * FROM broadcasts WHERE id = ?').bind(id).first();
+}
+
+// ---- v9: AI report drafts, dictionary quizzes, themes ----
+export async function getUserGroup(db, userId) {
+  return db.prepare(
+    `SELECT lg.*, g.title FROM members m
+     JOIN level_groups lg ON lg.chat_id = m.chat_id
+     LEFT JOIN groups g ON g.chat_id = m.chat_id
+     WHERE m.user_id = ? ORDER BY lg.created_at LIMIT 1`
+  ).bind(userId).first();
+}
+
+export async function getUserReports(db, chatId, userId, since) {
+  const r = await db.prepare(
+    'SELECT user_id, date FROM reports WHERE chat_id = ? AND user_id = ? AND date >= ? AND valid = 1'
+  ).bind(chatId, userId, since).all();
+  return r.results || [];
+}
+
+export async function getUserExcuses(db, chatId, userId, since) {
+  const r = await db.prepare(
+    'SELECT user_id, date FROM excuses WHERE chat_id = ? AND user_id = ? AND date >= ?'
+  ).bind(chatId, userId, since).all();
+  return r.results || [];
+}
+
+export async function getDraft(db, userId) {
+  return db.prepare('SELECT * FROM report_drafts WHERE user_id = ?').bind(userId).first();
+}
+
+export async function saveDraft(db, draft) {
+  await db.prepare(
+    `INSERT INTO report_drafts (user_id, chat_id, date, original, revised, feedback, related, stage, created_at, updated_at)
+     VALUES (@user_id, @chat_id, @date, @original, @revised, @feedback, @related, @stage, @created_at, @updated_at)
+     ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id, date=excluded.date,
+       original=excluded.original, revised=excluded.revised, feedback=excluded.feedback,
+       related=excluded.related, stage=excluded.stage, updated_at=excluded.updated_at`
+  ).bind(draft).run();
+}
+
+export async function setDraftStage(db, userId, stage) {
+  await db.prepare('UPDATE report_drafts SET stage = ?, updated_at = ? WHERE user_id = ?')
+    .bind(stage, Math.floor(Date.now() / 1000), userId).run();
+}
+
+export async function deleteDraft(db, userId) {
+  await db.prepare('DELETE FROM report_drafts WHERE user_id = ?').bind(userId).run();
+}
+
+export async function addDictionarySuggestion(db, userId, translation, ts) {
+  const r = await db.prepare(
+    `INSERT INTO dictionary_suggestions
+     (user_id, word, meaning_fa, meaning_en, meaning_de, wrong_fa, wrong_en, wrong_de, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(userId, translation.word, translation.fa, translation.en, translation.de,
+    JSON.stringify(translation.wrong_fa), JSON.stringify(translation.wrong_en), JSON.stringify(translation.wrong_de), ts).run();
+  return r.meta.last_row_id;
+}
+
+export async function getDictionarySuggestion(db, id) {
+  return db.prepare('SELECT * FROM dictionary_suggestions WHERE id = ?').bind(id).first();
+}
+
+export async function listDictionarySuggestions(db, status = 'pending', limit = 8) {
+  const r = await db.prepare('SELECT * FROM dictionary_suggestions WHERE status = ? ORDER BY id LIMIT ?')
+    .bind(status, limit).all();
+  return r.results || [];
+}
+
+export async function countDictionarySuggestions(db, status = 'pending') {
+  return (await db.prepare('SELECT COUNT(*) c FROM dictionary_suggestions WHERE status = ?').bind(status).first())?.c || 0;
+}
+
+export async function countPendingDictionary(db) {
+  return countDictionarySuggestions(db, 'pending');
+}
+
+export async function getPendingDictionary(db, limit, offset) {
+  const r = await db.prepare('SELECT * FROM dictionary_suggestions WHERE status = ? ORDER BY id LIMIT ? OFFSET ?')
+    .bind('pending', limit, offset).all();
+  return r.results || [];
+}
+
+export async function updateDictionaryStatus(db, id, status) {
+  await db.prepare('UPDATE dictionary_suggestions SET status = ? WHERE id = ?').bind(status, id).run();
+}
+
+export async function getQuizDailyLimit(db) {
+  const r = await db.prepare('SELECT value FROM bot_state WHERE chat_id = 0 AND key = ?').bind('quiz_daily_limit').first();
+  return r?.value ? Number(r.value) : 1;
+}
+
+export async function setQuizDailyLimit(db, limit) {
+  await db.prepare(
+    `INSERT INTO bot_state (chat_id, key, value) VALUES (0, 'quiz_daily_limit', ?)
+     ON CONFLICT(chat_id, key) DO UPDATE SET value = excluded.value`
+  ).bind(String(limit)).run();
+}
+
+export async function setDictionaryStatus(db, id, status) {
+  await db.prepare('UPDATE dictionary_suggestions SET status = ? WHERE id = ?').bind(status, id).run();
+}
+
+export async function addQuizQuestion(db, question) {
+  const r = await db.prepare(
+    `INSERT INTO quiz_questions (suggestion_id, user_id, word, correct, options, lang, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(question.suggestion_id, question.user_id, question.word, question.correct,
+    JSON.stringify(question.options), question.lang, question.created_at).run();
+  return r.meta.last_row_id;
+}
+
+export async function getQuizQuestion(db, id) {
+  return db.prepare('SELECT * FROM quiz_questions WHERE id = ?').bind(id).first();
+}
+
+export async function getPendingQuiz(db, userId) {
+  return db.prepare("SELECT * FROM quiz_questions WHERE user_id = ? AND status = 'pending' ORDER BY id LIMIT 1")
+    .bind(userId).first();
+}
+
+export async function getRandomApprovedWord(db) {
+  return db.prepare("SELECT * FROM dictionary_suggestions WHERE status = 'approved' ORDER BY RANDOM() LIMIT 1").first();
+}
+
+export async function answerQuiz(db, id, userId, selected, correct, ts) {
+  const result = await db.prepare(
+    `INSERT INTO quiz_answers (question_id, user_id, selected, correct, created_at)
+     VALUES (?, ?, ?, ?, ?) ON CONFLICT(question_id) DO NOTHING`
+  ).bind(id, userId, selected, correct ? 1 : 0, ts).run();
+  if (result.meta.changes) {
+    await db.prepare("UPDATE quiz_questions SET status = 'answered' WHERE id = ? AND user_id = ?").bind(id, userId).run();
+  }
+  return result.meta.changes > 0;
+}
+
+export async function countQuizAnswersToday(db, userId, date) {
+  // Use Tehran timezone for day boundary (same as logic.todayTehran())
+  // Convert date string (YYYY-MM-DD) to start/end unix timestamps in Tehran time
+  const { DateTime } = await import('luxon');
+  const startOfDay = DateTime.fromISO(date, { zone: 'Asia/Tehran' }).startOf('day').toSeconds();
+  const endOfDay = DateTime.fromISO(date, { zone: 'Asia/Tehran' }).endOf('day').toSeconds();
+  return (await db.prepare(
+    'SELECT COUNT(*) c FROM quiz_answers WHERE user_id = ? AND created_at >= ? AND created_at < ?'
+  ).bind(userId, startOfDay, endOfDay).first())?.c || 0;
+}
+
+export async function getQuizStats(db, userId) {
+  return db.prepare(
+    'SELECT COUNT(*) total, COALESCE(SUM(correct), 0) correct FROM quiz_answers WHERE user_id = ?'
+  ).bind(userId).first();
+}
+
+export async function getTheme(db, chatId, date) {
+  return db.prepare('SELECT * FROM themes WHERE chat_id = ? AND date = ?').bind(chatId, date).first();
+}
+
+export async function saveTheme(db, chatId, date, theme, prompt, ts) {
+  await db.prepare(
+    `INSERT INTO themes (chat_id, date, theme, prompt, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET date=excluded.date, theme=excluded.theme, prompt=excluded.prompt, created_at=excluded.created_at`
+  ).bind(chatId, date, theme, prompt, ts).run();
 }

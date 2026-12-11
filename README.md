@@ -1,7 +1,7 @@
 # ReportBot
 
 A Telegram bot for German-learning groups, running on **Cloudflare Workers** with a **D1** database.
-Members post a daily `#bericht` report, the bot tracks who reported, and it manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
+Members write daily reports in **private chat with AI assistance** — the bot revises drafts into natural German, shows an interactive preview, gates publishing with vocabulary quizzes, and posts the finalized report to the user's assigned level group on their behalf. The bot also manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
 
 > Built with [grammY](https://grammy.dev), [Luxon](https://moment.github.io/luxon/) and Cloudflare D1. No server needed.
 
@@ -25,19 +25,22 @@ Members post a daily `#bericht` report, the bot tracks who reported, and it mana
 
 ## Features
 
-### Daily reports
-- A message with the tag `#bericht` and at least **300 characters** counts as the day's report (limit adjustable per group).
-- The bot replies to every report attempt:
-  - ✅ registered
-  - ⚠️ too short (shows the minimum and your length)
-  - ❌ copy of an earlier report
-  - ℹ️ already reported today
-- Copy detection compares reports from the last 30 days.
-- A new answer replaces the bot's previous answer of the same kind (e.g. a second `/status` deletes the first; a member keeps one acknowledgement).
+### AI-Assisted Daily Reports (v2)
+- **Private chat workflow**: Tap **«Write report»**, send your draft (any language, up to 3500 chars), the AI revises it into clean, natural German tailored to your level (A2 / B1 / B2–C1), shows an interactive preview with **Confirm / Revise with instructions / Edit draft / Discard** buttons.
+- **Multi-provider AI cascade** with automatic failover: **Groq → OpenRouter → Gemini → Nvidia → Cloudflare Workers AI → Dahl → TokenRouter → TokenHarbor**.
+- **Gated publishing**: Before posting, eligible users (≥7-day streak or admin) answer a **4-option vocabulary quiz** from admin-approved words. Wrong answers show the correct answer but **do not block** report submission.
+- **Duplicate detection**: SHA-256 hash over the last 30 days of reports (all members).
+- **Theme bonus**: Daily writing themes generated at midnight Tehran per level group. Reports aligned with the theme earn **+10 bonus points** (stored in `reports.theme_bonus`).
+- **Group posting**: On confirmation, the bot publishes the finalized report directly to the user's assigned level group on their behalf.
 - Days follow **Tehran time** (UTC+3:30, no DST).
 - At **00:00 Tehran** the bot posts a 7-day status grid: 🟢 report · 🟡 excused · 🔴 missed · ⭕️ today, still open · ⚪️ before the member joined.
   Example for someone who joined 2 days ago, reported, skipped a day, and hasn't reported today: `⚪️⚪️⚪️⚪️🟢🔴⭕️`
 - `/flag` on a report: 3 flags from different members invalidate it. Admins can `/invalidate` directly.
+
+### Legacy Report Workflow (v1.x)
+- A message with the tag `#bericht` and at least **300 characters** counted as the day's report (limit adjustable per group).
+- The bot replied to every report attempt: ✅ registered / ⚠️ too short / ❌ copy / ℹ️ already reported.
+- Copy detection compared reports from the last 30 days.
 
 ### Level groups, queue and invite links
 - Three levels: **A2**, **B1**, **B2 / C1**. Several groups per level are possible.
@@ -69,10 +72,15 @@ Members post a daily `#bericht` report, the bot tracks who reported, and it mana
 - Every screen has a **Back** button, and every action is confirmed with a message.
 - **Leave the queue** (or cancel an unused invite link) with one button; the queue and the seat are updated immediately.
 
-### Learning workflow and AI prompt
-- The rules explain that reports **don't need to be perfect**: write it yourself, check and correct it with an AI, post the corrected version.
-- `/prompt` (private chat, or in a group where the bot DMs it) sends a ready-made, copyable prompt for the AI (*German Conversation Maker*: translation, error check, natural alternatives, final version).
-- The prompt is **personal**: it contains the member's level (A2 / B1 / B2/C1) and is written in the language they chose (English, Deutsch or پارسی), including the translation rule.
+### Vocabulary & 4-Option Quizzes (v2)
+- **`/dictionary <word>`** or reply to a message with `/dictionary` — the AI translates the word into **Persian, English, and German**, generates realistic distractors, and forwards it to admins for approval (`✅ Approve` / `❌ Reject`).
+- Approved words are served as **4-option quizzes** before report publishing (configurable daily limit via admin panel).
+- Wrong answers show the correct answer and **allow publishing** (quiz is not a blocker).
+- Admin panel shows pending suggestions with all three meanings and the suggester's name.
+
+### Legacy AI Prompt (v1.x)
+- `/prompt` (private chat, or in a group where the bot DMs it) sent a ready-made, copyable prompt for the AI (*German Conversation Maker*: translation, error check, natural alternatives, final version).
+- The prompt was personal: it contained the member's level (A2 / B1 / B2/C1) and was written in their chosen language.
 - The prompt text lives in `src/i18n.js` (`aiPrompt`) and can be edited freely.
 
 ### Contact admin (support inbox)
@@ -121,7 +129,7 @@ User ──/start──▶ Bot (private)
 
 Everything else is done with buttons in the private chat.
 
-### General
+### General (v2)
 | Command | Where | Description |
 |---|---|---|
 | `/start` | private | Open the menu (language, rules, level) |
@@ -129,10 +137,16 @@ Everything else is done with buttons in the private chat.
 | `/rules` | anywhere | Show the rules again |
 | `/faq` | anywhere | Frequently asked questions |
 | `/id` | anywhere | Show your Telegram ID |
-| `/prompt` | anywhere | AI prompt for correcting your report |
+| `/report` | private | Start writing a report (AI-assisted) |
+| `/dictionary` | private | Suggest a word for vocabulary quizzes |
 | `/support` | private | Message the admin |
 | `/status` | group | 7-day status grid |
 | `/flag` | group, as a reply | Flag a report (3 flags invalidate it) |
+
+### Legacy Commands (v1.x)
+| Command | Where | Description |
+|---|---|---|
+| `/prompt` | anywhere | AI prompt for correcting your report (legacy) |
 
 ### Admin only
 | Command | Where | Description |
@@ -161,6 +175,8 @@ Open with `/panel` or the 🛠 button in the menu.
 | 🟡 Excuse member | Excuse a member for today or yesterday |
 | ⚠️ Missed-day limit | Days per month before removal (0 = off) |
 | 🔁 Refresh queues | Expire links and refill seats now |
+| 📚 Dictionary | Pending suggestions with meanings (fa/en/de) + Approve/Reject |
+| 🎯 Quiz limit | Daily quiz limit per user (±1, max 10) |
 
 Admins are the IDs in `ADMIN_ID` (comma-separated) plus chat admins for in-group commands.
 
@@ -247,8 +263,34 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 | Min. report length | admin panel | 300 |
 | Missed-day limit | admin panel | 5 / month |
 | Rules text | `src/i18n.js` → `rules` | draft |
-| AI prompt | `src/i18n.js` → `AI_PROMPT` | German Conversation Maker |
+| AI prompt | `src/i18n.js` → `aiPrompt` | German Conversation Maker |
 | Report retention | `RETENTION_DAYS` in `src/index.js` | 120 days |
+| AI provider order | secret `AI_PROVIDER_ORDER` | groq,openrouter,gemini,nvidia,cloudflare,dahl,tokenrouter,tokenharbor |
+| AI timeout (ms) | secret `AI_TIMEOUT_MS` | 25000 |
+
+### AI Provider API Keys (secrets)
+
+At least **one** of these must be set for the AI cascade to work. The bot tries them in order (see `AI_PROVIDER_ORDER`):
+
+| Secret | Provider | Example Model |
+|---|---|---|
+| `GROQ_API_KEY` | Groq | `openai/gpt-oss-20b` |
+| `OPENROUTER_API_KEY` | OpenRouter | `openai/gpt-oss-20b:free` |
+| `GEMINI_API_KEY` | Google Gemini | `gemini-2.5-flash-lite` |
+| `NVIDIA_API_KEY` | NVIDIA | `meta/llama-3.3-70b-instruct` |
+| *(native)* | Cloudflare Workers AI | `@cf/meta/llama-3.1-8b-instruct` |
+| `DAHL_API_KEY` | Dahl | `MiniMaxAI/MiniMax-M2.7` |
+| `TOKENROUTER_API_KEY` | TokenRouter | `openai/gpt-oss-20b` |
+| `TOKENHARBOR_API_KEY` | TokenHarbor | `openai/gpt-oss-20b` |
+
+**To add a secret:**
+```bash
+npx wrangler secret put GROQ_API_KEY
+# paste your key when prompted
+npx wrangler deploy
+```
+
+> Cloudflare Workers AI requires no API key — it uses the `AI` binding (enabled in `wrangler.toml` with `compatibility_flags = ["nodejs_compat"]`).
 
 ---
 
@@ -277,7 +319,9 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
     ├── i18n.js          fa / en / de texts, rules, FAQ, help, AI prompt
     ├── schema.js        Tables are created automatically at startup (generated from schema.sql)
     ├── replace.js       "Newest answer replaces the old one" helper
-    └── backup.js        Database backup as a restorable .sql file
+    ├── backup.js        Database backup as a restorable .sql file
+    ├── ai.js            Multi-provider AI cascade (Groq → OpenRouter → Gemini → Nvidia → Cloudflare → Dahl → TokenRouter → TokenHarbor)
+    └── learning.js      AI report workflow, draft management, quizzes, themes, dictionary
 ```
 
 ---
@@ -288,21 +332,43 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 |---|---|
 | `groups`, `members` | Known chats and their members |
 | `reports`, `flags`, `excuses` | Daily reports, flags, excused days |
+| `reports.theme_bonus` | +10 points for theme-aligned reports (v2) |
+| `reports.message_id` | Group message ID for rollback on DB failure (v2) |
 | `settings` | Per-group minimum report length |
 | `level_groups` | Level groups (`EXCL` = exclusive) |
 | `users` | Language, rules accepted, level, last level change, reminders |
 | `queue` | Waiting list per level |
 | `invites` | Personal links and their status |
-| `bot_state` | Small values (last warning message, missed-day limit, cooldowns, support/reply sessions) |
+| `bot_state` | Small values (last warning message, missed-day limit, cooldowns, support/reply sessions, quiz_daily_limit) |
 | `support_messages` | Support inbox |
 | `broadcasts` | Broadcast jobs and their progress |
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
+| `report_drafts` | AI report drafts with preview stage (v2) |
+| `dictionary_suggestions` | User-suggested words with fa/en/de meanings + distractors (v2) |
+| `quiz_questions` | 4-option vocabulary quizzes before report publishing (v2) |
+| `quiz_answers` | User quiz answers (correct/incorrect) (v2) |
+| `themes` | Daily writing themes per group (v2) |
 
 ---
 
 ## Changelog
 
-### v8 (review fixes)
+### v2 (AI-Assisted Reports & Vocabulary Quizzes)
+- **Private AI report workflow**: `/report` or "Write report" button → draft → AI revision → interactive preview (Confirm / Revise / Edit / Discard) → quiz gate → group posting
+- **Multi-provider AI cascade**: Groq → OpenRouter → Gemini → Nvidia → Cloudflare Workers AI → Dahl → TokenRouter → TokenHarbor with timeout handling & JSON extraction
+- **Vocabulary system**: `/dictionary <word>` or reply with `/dictionary` → AI translates to fa/en/de + distractors → admin approval → 4-option quizzes
+- **Daily themes**: Cron at midnight Tehran generates level-tailored themes; theme-aligned reports earn **+10 bonus points**
+- **Quiz gating**: Eligible users (≥7-day streak or admin) answer quiz before publishing; wrong answers show correct answer but don't block submission
+- **Duplicate detection**: SHA-256 hash over 30 days; minimum group character limits enforced
+- **Rollback on failure**: Group message deleted if DB save fails
+- **New tables**: `report_drafts`, `dictionary_suggestions`, `quiz_questions`, `quiz_answers`, `themes`; `reports.theme_bonus`, `reports.message_id`
+- **Admin panel**: Dictionary moderation (✅/❌), Quiz daily limit (±1, max 10)
+- **i18n updates**: Rules, FAQ, Help now reference private AI workflow and `/dictionary`
+- **Idempotent schema migrations**: `PRAGMA table_info()` checks before `ALTER TABLE ADD COLUMN`
+- **Tehran timezone fixes**: Quiz daily limits use Asia/Tehran boundaries (not UTC)
+- **Fisher-Yates shuffle**: Deterministic pseudo-random quiz option ordering
+
+### v1.8 (review fixes)
 - Copy detection used an ASCII-only hash that **dropped ä ö ü ß** (so "für" and "fr" matched). It is now Unicode-aware; existing reports are re-hashed automatically in the background
 - A second report from the same member on the same day is answered with "already reported today" instead of "copy"; invalidated text can no longer simply be resubmitted
 - Members who join with Telegram status `restricted` are now handled like any other join (invite check, member tracking, no double-counted seat)
@@ -314,7 +380,7 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 - Optional webhook secret (`WEBHOOK_SECRET`) rejects forged updates
 - Cron jobs honour `API_ROOT` like the webhook; bounded member cache; schema creation retries at most once a minute
 
-### v7
+### v1.7
 - **Fix:** errors inside a webhook update no longer return HTTP 500 (Telegram retried the same failing update and could stall the bot). They are logged, reported to the admin and answered with 200
 - **Fix:** commands such as `/help` were swallowed by the private-chat text handler
 - Missing tables are created automatically at startup (no more failures after forgetting `schema.sql`)
@@ -328,26 +394,26 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 - `/backup` as a restorable `.sql` file
 - Personalised AI prompt: member's level and chosen language (English / Deutsch / پارسی)
 
-### v6
+### v1.6
 - Support inbox: users contact the admin through the bot; admins read and reply in the panel
 - New rules: reports don't have to be perfect – write, correct with AI, post the corrected version
 - `/prompt` sends a ready-made AI prompt (works in private chat and groups)
 - Open support messages shown in the daily admin summary
 
-### v5 (performance)
+### v1.5 (performance)
 - Bot info is cached, so Telegram's `getMe` is no longer called on every update
 - Group and member registration: one batched DB write, once per warm instance (was two writes per message)
 - Independent DB/Telegram calls now run in parallel (report checks, seat counting, language filter)
 - Smart Placement enabled: the Worker runs close to the D1 database
 
-### v4
+### v1.4
 - 1-week cooldown on seat requests after a missed-day kick
 
-### v3
+### v1.3
 - Missed-day warnings and automatic removal (per-group limit, monthly reset)
 - `/addgroup exclusive` for private groups with manual membership
 
-### v2
+### v1.2
 - Level groups (A2, B1, B2/C1) with 10-student cap
 - Queue, single-use 1-hour invite links, kick for uninvited joiners
 - Private-chat onboarding with language choice and rules acceptance
@@ -364,7 +430,7 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 - Members are now registered on their first message
 - The bot replies to every report attempt
 
-### v1
+### v1.0
 - `#bericht` reports, 7-day status grid, excuses, flags and invalidation
 
 ---

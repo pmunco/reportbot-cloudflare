@@ -122,3 +122,66 @@ CREATE TABLE IF NOT EXISTS broadcasts (
     sent INTEGER NOT NULL DEFAULT 0,
     failed INTEGER NOT NULL DEFAULT 0
 );
+
+-- ===== v9: AI report workflow, dictionary quizzes and daily themes =====
+CREATE TABLE IF NOT EXISTS report_drafts (
+    user_id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    original TEXT NOT NULL,
+    revised TEXT NOT NULL,
+    feedback TEXT NOT NULL DEFAULT '',
+    related INTEGER NOT NULL DEFAULT 0,
+    stage TEXT NOT NULL DEFAULT 'preview',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dictionary_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    word TEXT NOT NULL,
+    meaning_fa TEXT NOT NULL,
+    meaning_en TEXT NOT NULL,
+    meaning_de TEXT NOT NULL,
+    wrong_fa TEXT NOT NULL,
+    wrong_en TEXT NOT NULL,
+    wrong_de TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dictionary_status ON dictionary_suggestions(status, id);
+
+CREATE TABLE IF NOT EXISTS quiz_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    suggestion_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    word TEXT NOT NULL,
+    correct TEXT NOT NULL,
+    options TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quiz_user ON quiz_questions(user_id, status, id);
+
+CREATE TABLE IF NOT EXISTS quiz_answers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    selected TEXT NOT NULL,
+    correct INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(question_id)
+);
+
+CREATE TABLE IF NOT EXISTS themes (
+    chat_id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    theme TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+ALTER TABLE reports ADD COLUMN theme_bonus INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE reports ADD COLUMN message_id INTEGER;

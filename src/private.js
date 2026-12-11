@@ -22,7 +22,7 @@ export async function sendPrompt(api, DB, chatId, lang, level) {
   ]);
 }
 
-export function registerPrivate(bot, env) {
+export function registerPrivate(bot, env, learning) {
   const isAdmin = (id) => seats.isAdminId(env, id);
 
   // ---------- helpers ----------
@@ -69,6 +69,8 @@ export function registerPrivate(bot, env) {
     kb.text(t(lang, 'b_streak'), 'streak').text(t(lang, 'b_lb'), 'lb').row();
     kb.text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem')
       .text(t(lang, 'b_lang'), 'langmenu').row();
+    // New AI report workflow buttons
+    kb.text(t(lang, 'b_report'), 'r:start').text(t(lang, 'b_theme'), 'r:theme').row();
     kb.text(t(lang, 'b_prompt'), 'prompt').text(t(lang, 'b_support'), 'sup').row();
     kb.text(t(lang, 'b_rules'), 'rules').text(t(lang, 'b_faq'), 'faq').row();
     kb.text(t(lang, 'b_help'), 'help').row();
@@ -343,6 +345,14 @@ export function registerPrivate(bot, env) {
     return showMenu(ctx, user, t(lang, 'cancelled'));
   }));
 
+  // Delegate report workflow buttons to learning module
+  bot.callbackQuery('r:start', guarded(async (ctx, user, lang) => {
+    return learning.start(ctx, user, lang);
+  }));
+  bot.callbackQuery('r:theme', guarded(async (ctx, user, lang) => {
+    return learning.showTheme(ctx, user, lang);
+  }));
+
   async function deliverSupport(ctx, user, lang, text) {
     await db.delState(env.DB, 0, `support_${user.user_id}`);
     const recent = await db.countRecentSupport(env.DB, user.user_id, seats.nowSec() - 3600);
@@ -385,7 +395,7 @@ export function registerPrivate(bot, env) {
     return showAdminMenu(ctx);
   });
 
-  // ---------- private text: admin reply / broadcast text / support message ----------
+  // ---------- private text: admin reply / broadcast text / support message / learning drafts ----------
   bot.chatType('private').on('message:text', async (ctx, next) => {
     const text = ctx.message.text;
     if (text.startsWith('/')) return next();   // let command handlers (registered later) run
@@ -429,6 +439,11 @@ export function registerPrivate(bot, env) {
     const user = await gate(ctx);
     if (!user) return;
 
+    // Check for learning draft mode first
+    if (await learning.handleText(ctx, user, user.lang, text)) {
+      return; // handled by learning module
+    }
+
     const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
     if (since && seats.nowSec() - since < SUPPORT_WINDOW) {
       return deliverSupport(ctx, user, user.lang, text);
@@ -439,11 +454,14 @@ export function registerPrivate(bot, env) {
   // ======================= ADMIN PANEL (English) =======================
   async function showAdminMenu(ctx, note = '') {
     const open = await db.countOpenSupport(env.DB);
+    const dictPending = await db.countPendingDictionary(env.DB);
+    const quizLimit = await db.getQuizDailyLimit(env.DB);
     const kb = new InlineKeyboard()
       .text(`📥 Inbox (${open})`, 'a:inb').text('📢 Broadcast', 'a:bc').row()
       .text('📊 Summary', 'a:sum').text('👥 Groups', 'a:grp').row()
       .text('✏️ Character limit', 'a:lim').text('🟡 Excuse member', 'a:exc').row()
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
+      .text(`📚 Dictionary (${dictPending})`, 'a:dict').text(`🎯 Quiz limit: ${quizLimit}`, 'a:quiz').row()
       .text('💾 Backup', 'a:bk').row()
       .text('⬅️ Back', 'menu');
     return show(ctx, withNote(note, '🛠 Admin panel'), kb);
@@ -611,6 +629,63 @@ export function registerPrivate(bot, env) {
       const date = DateTime.fromISO(logic.todayTehran()).minus({ days: Number(c) }).toISODate();
       await db.addExcuse(env.DB, Number(a), Number(b), date);
       return show(ctx, `🟡 Excused user ${b} for ${date}. ✅`, new InlineKeyboard().text('⬅️ Admin panel', 'a:menu'));
+    }
+
+    // ---- dictionary moderation ----
+    if (act === 'dict') {
+      const page = Number(a) || 0;
+      const PAGE = 6;
+      const suggestions = await db.getPendingDictionary(env.DB, PAGE, page * PAGE);
+      const total = await db.countPendingDictionary(env.DB);
+      const kb = new InlineKeyboard();
+      for (const s of suggestions) {
+        // Show German meaning in preview (primary language for learning)
+        const preview = `${s.word} = ${s.meaning_de}`.slice(0, 40);
+        kb.text(`#${s.id} ${preview}`, `a:dv:${s.id}`).row();
+      }
+      if (page > 0) kb.text('◀️', `a:dict:${page - 1}`);
+      if ((page + 1) * PAGE < total) kb.text('▶️', `a:dict:${page + 1}`);
+      kb.row().text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, suggestions.length ? '📚 Pending dictionary suggestions:' : '📚 No pending suggestions.', kb);
+    }
+
+    if (act === 'dv') {
+      const s = await db.getDictionarySuggestion(env.DB, Number(a));
+      if (!s) return show(ctx, '❌ Not found.', new InlineKeyboard().text('📚 Dictionary', 'a:dict'));
+      // Fetch user details for display
+      const suggester = await db.getUser(env.DB, s.user_id);
+      const suggesterName = suggester ? (suggester.username || suggester.first_name || s.user_id) : String(s.user_id);
+      const kb = new InlineKeyboard()
+        .text('✅ Approve', `a:dy:${s.id}`).text('❌ Reject', `a:dx:${s.id}`).row()
+        .text('⬅️ Back', 'a:dict');
+      return show(ctx, `📚 Suggestion #${s.id}\n\n<b>Word:</b> ${escHtml(s.word)}\n<b>🇮🇷 Persian:</b> ${escHtml(s.meaning_fa)}\n<b>🇬🇧 English:</b> ${escHtml(s.meaning_en)}\n<b>🇩🇪 German:</b> ${escHtml(s.meaning_de)}\n<b>Suggested by:</b> ${escHtml(suggesterName)} (ID ${s.user_id})\n<b>Date:</b> ${new Date(s.created_at * 1000).toISOString().slice(0, 19).replace('T', ' ')}`, kb, { parse_mode: 'HTML' });
+    }
+
+    if (act === 'dy' || act === 'dx') {
+      const id = Number(a);
+      const approve = act === 'dy';
+      await db.updateDictionaryStatus(env.DB, id, approve ? 'approved' : 'rejected');
+      await db.setQuizDailyLimit(env.DB, await db.getQuizDailyLimit(env.DB)); // refresh cache
+      return show(ctx, approve ? '✅ Approved – word will appear in quizzes.' : '❌ Rejected.',
+        new InlineKeyboard().text('📚 Dictionary', 'a:dict'));
+    }
+
+    // ---- quiz daily limit ----
+    if (act === 'quiz') {
+      const cur = await db.getQuizDailyLimit(env.DB);
+      const kb = new InlineKeyboard()
+        .text('−1', `a:ql:${Math.max(0, cur - 1)}`).text('+1', `a:ql:${cur + 1}`).row()
+        .text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, `🎯 Daily quiz limit per user: ${cur}`, kb);
+    }
+
+    if (act === 'ql') {
+      const val = Math.max(0, Math.min(10, Number(a)));
+      await db.setQuizDailyLimit(env.DB, val);
+      const kb = new InlineKeyboard()
+        .text('−1', `a:ql:${Math.max(0, val - 1)}`).text('+1', `a:ql:${val + 1}`).row()
+        .text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, `✅ Quiz daily limit set to ${val}.`, kb);
     }
   });
 

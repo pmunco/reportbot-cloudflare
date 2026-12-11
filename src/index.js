@@ -4,6 +4,7 @@ import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import { registerPrivate } from './private.js';
+import { registerLearning, postDailyThemes } from './learning.js';
 import { replaceMessage } from './replace.js';
 import { ensureSchema } from './schema.js';
 import { t } from './i18n.js';
@@ -122,7 +123,44 @@ function createBot(env) {
   }
 
   // ---------- private chat (menus, onboarding, admin panel, /help /rules /faq /prompt /id) ----------
-  const priv = registerPrivate(bot, env);
+  // Learning module must be initialized first to provide handlers
+  const helpers = {
+    gate: async (ctx) => {
+      const user = await db.getUser(env.DB, ctx.from.id);
+      if (!user) return null;
+      if (!user.lang || !user.rules_ok) return null;
+      return user;
+    },
+    show: async (ctx, text, kb) => {
+      const opts = kb ? { reply_markup: kb } : {};
+      if (ctx.callbackQuery) {
+        try { await ctx.editMessageText(text, opts); return; }
+        catch (e) { if (String(e.description || e).includes('not modified')) return; }
+      }
+      await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'screen', () => ctx.reply(text, opts))
+        .catch((err) => console.error('show failed', err));
+    },
+    showMenu: async (ctx, user) => {
+      // Just redirect to menu callback
+      const kb = new InlineKeyboard()
+        .text('🏠 Main menu', 'menu');
+      await ctx.reply(t(user.lang, 'menu'), { reply_markup: kb });
+    },
+    backKb: (lang) => new InlineKeyboard().text(t(lang, 'b_back'), 'menu'),
+    isAdmin: (id) => seats.isAdminId(env, id),
+    adminIds: () => seats.adminIds(env),
+    dmThenNote: async (ctx, lang, sendFn) => {
+      try {
+        await sendFn(ctx.api);
+        await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(t(lang, 'dm_ok')));
+      } catch {
+        await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note',
+          () => ctx.reply(t(lang, 'dm_fail', { bot: ctx.me.username })));
+      }
+    },
+  };
+  const learning = registerLearning(bot, env, helpers);
+  const priv = registerPrivate(bot, env, learning);
 
   // ---------- group commands ----------
   bot.command('ping', (ctx) => say(ctx, 'ping', 'pong'));
@@ -330,32 +368,9 @@ function createBot(env) {
       markSeen(key);
     }
 
-    if (logic.classifyMessage(text, 0) === 'ignore') return;   // no #bericht tag
-    const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 30 }).toISODate();
-    const hash = logic.textHash(text);
-    const [limit, isCopy] = await Promise.all([
-      db.getSettings(env.DB, chatId),
-      db.isCopy(env.DB, chatId, hash, since, ctx.from.id, logic.todayTehran()),
-    ]);
-    const result = logic.classifyMessage(text, limit);
-
-    // one answer per member: a new answer replaces the previous one
-    const reply = (msg) => replaceMessage(ctx.api, env.DB, chatId, `ack_${ctx.from.id}`,
-      () => ctx.reply(msg, { reply_parameters: { message_id: ctx.message.message_id } }));
-
-    if (result === 'short') {
-      return reply(`⚠️ Report too short. Minimum is ${limit} characters, yours has ${text.length}.`);
-    }
-    if (isCopy) {
-      return reply('❌ Rejected: this text matches a report already submitted.');
-    }
-
-    const saved = await db.saveReport(
-      env.DB, chatId, ctx.from.id, logic.todayTehran(), text, hash, new Date().toISOString()
-    );
-    return reply(saved
-      ? '✅ Report registered for ' + logic.todayTehran() + '.'
-      : 'ℹ️ You already have a report for today.');
+    // NOTE: Report submission is now handled via private chat "Write report" button.
+    // The old #bericht group listener has been removed.
+    // Group messages are still tracked for presence and language rules.
   });
 
   bot.catch((err) => reportError(bot, env, err));
@@ -387,6 +402,7 @@ export default {
     try {
       if (event.cron === '30 20 * * *') {          // 00:00 Tehran
         await postDailyReport(bot, env.DB);
+        await postDailyThemes(bot, env);
         await seats.enforceMissedDays(bot, env);
         await cleanup(env.DB);
         await seats.sendAdminSummary(bot, env);
