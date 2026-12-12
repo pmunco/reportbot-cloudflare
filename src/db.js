@@ -369,6 +369,58 @@ export async function delState(db, chatId, key) {
   await db.prepare('DELETE FROM bot_state WHERE chat_id = ? AND key = ?').bind(chatId, key).run();
 }
 
+// ---- temporary message cleanup ----
+export async function scheduleMessageDeletion(db, chatId, messageId, deleteAt, trigger = 'timer') {
+  await db.prepare(
+    `INSERT INTO message_cleanup (chat_id, message_id, delete_at, trigger, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(chat_id, message_id) DO UPDATE SET
+       delete_at = excluded.delete_at, trigger = excluded.trigger`
+  ).bind(Number(chatId), Number(messageId), Number(deleteAt) || 0, trigger,
+    Math.floor(Date.now() / 1000)).run();
+}
+
+export async function getMessageDeletionsForChat(db, chatId, now, includeNextAction = false, limit = 100) {
+  const r = await db.prepare(
+    `SELECT * FROM message_cleanup
+     WHERE chat_id = ? AND ( (trigger = 'timer' AND delete_at <= ?) OR (? = 1) )
+     ORDER BY id LIMIT ?`
+  ).bind(Number(chatId), Number(now), includeNextAction ? 1 : 0, Number(limit)).all();
+  return r.results || [];
+}
+
+export async function getDueMessageDeletions(db, now, limit = 200) {
+  const r = await db.prepare(
+    `SELECT * FROM message_cleanup WHERE trigger = 'timer' AND delete_at <= ?
+     ORDER BY delete_at, id LIMIT ?`
+  ).bind(Number(now), Number(limit)).all();
+  return r.results || [];
+}
+
+export async function deleteMessageDeletion(db, id) {
+  await db.prepare('DELETE FROM message_cleanup WHERE id = ?').bind(Number(id)).run();
+}
+
+export async function deleteMessageDeletionByMessage(db, chatId, messageId) {
+  await db.prepare('DELETE FROM message_cleanup WHERE chat_id = ? AND message_id = ?')
+    .bind(Number(chatId), Number(messageId)).run();
+}
+
+export async function getStateEntriesByKey(db, key, afterChatId = 0, limit = 100) {
+  const r = await db.prepare(
+    'SELECT chat_id, value FROM bot_state WHERE key = ? AND chat_id > ? ORDER BY chat_id LIMIT ?'
+  ).bind(String(key), Number(afterChatId), Number(limit)).all();
+  return r.results || [];
+}
+
+export async function deleteStateEntriesByKey(db, key, chatIds) {
+  const ids = [...new Set((chatIds || []).map(Number).filter(Number.isSafeInteger))];
+  if (!ids.length) return;
+  await db.batch(ids.map(chatId =>
+    db.prepare('DELETE FROM bot_state WHERE chat_id = ? AND key = ?').bind(chatId, String(key))
+  ));
+}
+
 // ---- support inbox ----
 export async function addSupportMessage(db, user, text, ts) {
   const r = await db.prepare(
@@ -836,11 +888,12 @@ export async function clearGroqChatHistory(db, userId) {
 // ---- v2.4: downloadable AI Support question/answer audit log ----
 export async function addAiSupportLog(db, row) {
   const r = await db.prepare(
-    `INSERT INTO ai_support_logs (user_id, username, first_name, lang, question, answer, provider, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO ai_support_logs (user_id, username, first_name, lang, question, answer, provider, created_at, feature)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(row.user_id, row.username || null, row.first_name || null, row.lang || 'en',
-    String(row.question || '').slice(0, 4000), String(row.answer || '').slice(0, 4000),
-    row.provider || null, Number(row.created_at) || Math.floor(Date.now() / 1000)).run();
+    String(row.question || '').slice(0, 12000), String(row.answer || '').slice(0, 12000),
+    row.provider || null, Number(row.created_at) || Math.floor(Date.now() / 1000),
+    String(row.feature || 'ai_support').slice(0, 60)).run();
   return r.meta.last_row_id;
 }
 

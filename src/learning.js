@@ -23,6 +23,73 @@ export function normalizeWordSelectionInput(input) {
   return parts;
 }
 
+function normalizePhrase(value) {
+  return String(value || '').normalize('NFKC').toLocaleLowerCase('de').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeWordSelectionState(state = {}) {
+  if (!state || typeof state !== 'object') state = {};
+  return {
+    ...state,
+    vocabulary: Array.isArray(state.vocabulary) ? state.vocabulary : [],
+    selected: Array.isArray(state.selected) ? state.selected.map(Number).filter(Number.isInteger) : [],
+    custom: Array.isArray(state.custom) ? state.custom : [],
+  };
+}
+
+function phraseOccurs(report, phrase) {
+  const normalizedReport = normalizePhrase(report);
+  const normalizedPhrase = normalizePhrase(phrase);
+  return Boolean(normalizedPhrase) && normalizedReport.includes(normalizedPhrase);
+}
+
+export function toggleSuggestedWord(state, index) {
+  state = normalizeWordSelectionState(state);
+  const vocabulary = state.vocabulary;
+  const selected = [...new Set(state.selected)];
+  if (!Number.isInteger(index) || index < 0 || index >= vocabulary.length) {
+    return { ...state, selected, selectionError: 'invalid' };
+  }
+  const next = selected.includes(index)
+    ? selected.filter(value => value !== index)
+    : (selected.length + (state.custom || []).length < 5 ? [...selected, index] : selected);
+  return { ...state, selected: next, selectionError: next.length === selected.length && !selected.includes(index) ? 'max' : '' };
+}
+
+export function toggleAllSuggestedWords(state) {
+  state = normalizeWordSelectionState(state);
+  const vocabulary = state.vocabulary;
+  const selected = [...new Set(state.selected)];
+  const slots = Math.max(0, 5 - state.custom.length);
+  const selectable = vocabulary.map((_, index) => index).slice(0, slots);
+  const allSelected = selectable.length > 0 && selectable.every(index => selected.includes(index)) &&
+    selected.length === selectable.length;
+  if (allSelected) return { ...state, selected: [], selectionError: '' };
+  return { ...state, selected: selectable, selectionError: '' };
+}
+
+export function addCustomReportWords(state, phrases) {
+  state = normalizeWordSelectionState(state);
+  const selected = [...new Set(state.selected)];
+  const custom = [...state.custom];
+  const added = [];
+  for (const raw of phrases || []) {
+    const phrase = String(raw || '').replace(/^['"“”]+|['"“”]+$/g, '').trim();
+    if (!phrase || phrase.length > 120 || !phraseOccurs(state?.report_text, phrase)) {
+      return { ok: false, reason: 'not_in_report', phrase, state };
+    }
+    const key = normalizePhrase(phrase);
+    if (selected.some(i => normalizePhrase(state.vocabulary?.[i]?.german) === key) ||
+        custom.some(item => normalizePhrase(item) === key) ||
+        added.some(item => normalizePhrase(item) === key)) continue;
+    added.push(phrase);
+  }
+  if (selected.length + custom.length + added.length > 5) {
+    return { ok: false, reason: 'max', state };
+  }
+  return { ok: true, state: { ...state, custom: [...custom, ...added], awaiting_custom: false, selectionError: '' } };
+}
+
 export function shuffledOptions(correct, wrong, seed = 0) {
   const items = [correct, ...wrong];
   // Deterministic Fisher-Yates shuffle using seed
@@ -145,7 +212,7 @@ export function validateGermanEffort(text, level) {
 }
 
 export function registerLearning(bot, env, helpers) {
-  const { gate, show, showMenu, isAdmin, refreshDailyStatus } = helpers;
+  const { gate, show, showMenu, isAdmin, refreshDailyStatus, scheduleDelete, sendTemporary } = helpers;
   const guarded = (fn) => async (ctx) => {
     await ctx.answerCallbackQuery?.().catch(() => {});
     const user = await gate(ctx);
@@ -156,28 +223,40 @@ export function registerLearning(bot, env, helpers) {
     if (!draft) return null;
     if (nowSec() - draft.updated_at > DRAFT_TTL) {
       await db.deleteDraft(env.DB, userId);
+      await deletePreviewMessages(userId);
       return null;
     }
     return draft;
   };
   const setMode = (userId, mode) => db.setState(env.DB, 0, `report_mode_${userId}`, mode);
   const clearMode = (userId) => db.delState(env.DB, 0, `report_mode_${userId}`);
+  const transientError = (ctx, lang, key, params = {}) => sendTemporary
+    ? sendTemporary(ctx, t(lang, key, params), {}, { trigger: 'next_action' })
+    : ctx.reply(t(lang, key, params));
 
   async function start(ctx, user, lang) {
     const group = await db.getUserGroup(env.DB, user.user_id);
     if (!group) return show(ctx, t(lang, 'report_no_group'), helpers.backKb(lang));
+    const previousWordState = await db.getState(env.DB, 0, `report_words_${user.user_id}`);
+    if (previousWordState) {
+      try {
+        const parsed = JSON.parse(previousWordState);
+        if (parsed?.prompt_message_id) await bot.api.deleteMessage(user.user_id, Number(parsed.prompt_message_id)).catch(() => {});
+      } catch {}
+    }
     await db.delState(env.DB, 0, `report_words_${user.user_id}`);
     const existing = await db.findReportId(env.DB, group.chat_id, user.user_id, logic.todayTehran());
     if (existing) return show(ctx, t(lang, 'report_already'), helpers.backKb(lang));
+    await deletePreviewMessages(user.user_id);
     await db.deleteDraft(env.DB, user.user_id);
     await Promise.all(['ai_support_', 'support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     await setMode(user.user_id, 'draft');
     const theme = await db.getTheme(env.DB, group.chat_id, logic.todayTehran());
     const themeText = theme
-      ? t(lang, 'theme_current', { theme: theme.theme, prompt: theme.prompt })
+      ? ai.toTelegramHtml(t(lang, 'theme_current', { theme: theme.theme, prompt: theme.prompt }))
       : t(lang, 'theme_none');
-    const prompt = `${themeText}\n\n${t(lang, 'report_ask')}`;
-    return show(ctx, prompt, new InlineKeyboard().text(t(lang, 'b_cancel'), 'r:cancel'));
+    const prompt = ai.toTelegramHtml(`${themeText}\n\n${t(lang, 'report_ask')}`);
+    return show(ctx, prompt, new InlineKeyboard().text(t(lang, 'b_cancel'), 'r:cancel'), { parse_mode: 'HTML' });
   }
 
   bot.command('report', async (ctx) => {
@@ -190,14 +269,16 @@ export function registerLearning(bot, env, helpers) {
     const group = await db.getUserGroup(env.DB, user.user_id);
     if (!group) return show(ctx, t(lang, 'report_no_group'), helpers.backKb(lang));
     const theme = await db.getTheme(env.DB, group.chat_id, logic.todayTehran());
-    return show(ctx, theme ? t(lang, 'theme_current', { theme: theme.theme, prompt: theme.prompt }) : t(lang, 'theme_none'), helpers.backKb(lang));
+    const text = theme ? ai.toTelegramHtml(t(lang, 'theme_current', { theme: theme.theme, prompt: theme.prompt })) : t(lang, 'theme_none');
+    return show(ctx, text, helpers.backKb(lang), theme ? { parse_mode: 'HTML' } : {});
   }));
 
   async function showTheme(ctx, user, lang) {
     const group = await db.getUserGroup(env.DB, user.user_id);
     if (!group) return show(ctx, t(lang, 'report_no_group'), helpers.backKb(lang));
     const theme = await db.getTheme(env.DB, group.chat_id, logic.todayTehran());
-    return show(ctx, theme ? t(lang, 'theme_current', { theme: theme.theme, prompt: theme.prompt }) : t(lang, 'theme_none'), helpers.backKb(lang));
+    const text = theme ? ai.toTelegramHtml(t(lang, 'theme_current', { theme: theme.theme, prompt: theme.prompt })) : t(lang, 'theme_none');
+    return show(ctx, text, helpers.backKb(lang), theme ? { parse_mode: 'HTML' } : {});
   }
 
   function previewKeyboard(lang, canConfirm = true, translationReady = true) {
@@ -214,7 +295,33 @@ export function registerLearning(bot, env, helpers) {
     return kb;
   }
 
+  async function deletePreviewMessages(userId, keep = []) {
+    let ids = [];
+    try { ids = JSON.parse(await db.getState(env.DB, 0, `report_preview_messages_${userId}`) || '[]'); } catch {}
+    const keepSet = new Set(keep.map(Number));
+    const removeIds = (Array.isArray(ids) ? ids : []).map(Number)
+      .filter(id => Number.isSafeInteger(id) && !keepSet.has(id));
+    await Promise.all(removeIds.map(id => bot.api.deleteMessage(Number(userId), id).catch(() => {})));
+    const currentScreen = Number(await db.getState(env.DB, Number(userId), 'last_screen') || 0);
+    if (removeIds.includes(currentScreen)) await db.delState(env.DB, Number(userId), 'last_screen');
+    await db.delState(env.DB, 0, `report_preview_messages_${userId}`);
+    await db.delState(env.DB, 0, `report_preview_summary_${userId}`);
+  }
+
   async function showPreview(ctx, draft, lang) {
+    const currentScreen = Number(await db.getState(env.DB, draft.user_id, 'last_screen') || 0);
+    if (currentScreen) {
+      await bot.api.deleteMessage(draft.user_id, currentScreen).catch(() => {});
+      await db.delState(env.DB, draft.user_id, 'last_screen');
+    }
+    await deletePreviewMessages(draft.user_id);
+    const messageIds = [];
+    const send = async (text, extra = {}) => {
+      const sent = await ctx.reply(text, extra);
+      if (Number.isSafeInteger(sent?.message_id)) messageIds.push(sent.message_id);
+      return sent;
+    };
+
     let explanations = [];
     try { explanations = JSON.parse(draft.explanations || '[]'); } catch {}
     const limit = await db.getSettings(env.DB, draft.chat_id);
@@ -223,25 +330,24 @@ export function registerLearning(bot, env, helpers) {
     const translationReady = lang === 'de' || Boolean(String(draft.translation || '').trim());
     const canConfirm = length >= limit && translationReady;
 
-    // Telegram renders a native copy control for preformatted blocks on supported clients.
-    const reportBlock = `<b>${escHtml(t(lang, 'report_revised_title'))}</b>\n<pre>${escHtml(draft.revised)}</pre>\n<i>${escHtml(t(lang, 'report_copy_hint'))}</i>`;
-    await ctx.reply(reportBlock, { parse_mode: 'HTML' });
+    const reportBlock = `<b>${escHtml(t(lang, 'report_revised_title'))}</b>\n${ai.toTelegramHtml(draft.revised)}\n<i>${escHtml(t(lang, 'report_copy_hint'))}</i>`;
+    await send(reportBlock, { parse_mode: 'HTML', disable_web_page_preview: true });
 
     const translation = String(draft.translation || '').trim();
     if (translation && lang !== 'de') {
-      const translationText = `<b>${escHtml(t(lang, 'report_translation_title'))}</b>\n\n${escHtml(translation)}`;
-      for (const part of logic.splitMessage(translationText, 3900)) {
-        await ctx.reply(part, { parse_mode: 'HTML' });
-      }
+      const translationText = `<b>${escHtml(t(lang, 'report_translation_title'))}</b>\n\n${ai.toTelegramHtml(translation)}`;
+      for (const part of logic.splitMessage(translationText, 3900)) await send(part, { parse_mode: 'HTML' });
     } else if (lang === 'de') {
-      await ctx.reply(t(lang, 'report_translation_same'));
+      await send(t(lang, 'report_translation_same'));
     } else {
-      await ctx.reply(t(lang, 'report_translation_unavailable'));
+      await send(t(lang, 'report_translation_unavailable'));
     }
 
     if (Array.isArray(explanations) && explanations.length) {
-      const details = explanations.map((e, i) => `${i+1}. ${e.error || ''} → ${e.correction || ''}\n${e.explanation || ''}`).join('\n\n');
-      for (const part of logic.splitMessage('📖 ' + details)) await ctx.reply(part);
+      const details = explanations.map((e, i) =>
+        `${i+1}. ${ai.toTelegramHtml(e.error || '')} → ${ai.toTelegramHtml(e.correction || '')}\n${ai.toTelegramHtml(e.explanation || '')}`
+      ).join('\n\n');
+      for (const part of logic.splitMessage('📖 ' + details)) await send(part, { parse_mode: 'HTML' });
     }
 
     let summary = t(lang, 'report_preview', {
@@ -252,7 +358,13 @@ export function registerLearning(bot, env, helpers) {
     summary += `\n\n${t(lang, 'report_char_count', { original: originalLength, length, limit })}`;
     if (length < limit) summary += `\n\n${t(lang, 'report_short', { length, limit, missing: limit - length })}`;
     if (!translationReady) summary += `\n\n${t(lang, 'report_translation_required')}`;
-    await ctx.reply(summary, { reply_markup: previewKeyboard(lang, canConfirm, translationReady) });
+    const summaryMessage = await send(ai.toTelegramHtml(summary), {
+      reply_markup: previewKeyboard(lang, canConfirm, translationReady),
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    });
+    await db.setState(env.DB, 0, `report_preview_messages_${draft.user_id}`, JSON.stringify(messageIds));
+    await db.setState(env.DB, 0, `report_preview_summary_${draft.user_id}`, String(summaryMessage.message_id));
   }
 
   async function revise(ctx, user, lang, sourceText, instructions = '', preserveOriginal = false) {
@@ -261,13 +373,19 @@ export function registerLearning(bot, env, helpers) {
     const theme = await db.getTheme(env.DB, group.chat_id, logic.todayTehran());
     const previousDraft = preserveOriginal ? await db.getDraft(env.DB, user.user_id) : null;
     const original = previousDraft?.original || sourceText;
-    await ctx.reply(t(lang, 'report_working'));
-    const result = await ai.reviseReport(env, { text: sourceText, level: group.level, lang, theme: theme?.theme, instructions });
-    let translation = result.translation || '';
-    if (lang === 'de') translation = result.text;
-    else if (!translation) {
-      try { translation = await ai.translateMessage(env, result.text, lang); }
-      catch (e) { console.error('report translation failed', e?.message || e); }
+    const working = await ctx.reply(t(lang, 'report_working'));
+    let result;
+    let translation = '';
+    try {
+      result = await ai.reviseReport(env, { text: sourceText, level: group.level, lang, theme: theme?.theme, instructions });
+      translation = result.translation || '';
+      if (lang === 'de') translation = result.text;
+      else if (!translation) {
+        try { translation = await ai.translateMessage(env, result.text, lang); }
+        catch (e) { console.error('report translation failed', e?.message || e); }
+      }
+    } finally {
+      await ctx.api.deleteMessage(ctx.chat.id, working.message_id).catch(() => {});
     }
     const ts = nowSec();
     const draft = { user_id: user.user_id, chat_id: group.chat_id, date: logic.todayTehran(), original,
@@ -276,114 +394,236 @@ export function registerLearning(bot, env, helpers) {
       vocabulary: JSON.stringify(result.vocabulary || []),
       created_at: ts, updated_at: ts };
     await db.saveDraft(env.DB, draft);
+    // Downloadable audit trail: keep the exact user input/instructions and the
+    // AI revision/translation together. Logging is best-effort and never blocks reports.
+    try {
+      const question = preserveOriginal
+        ? `Current report being revised:\n${sourceText}\n\nUser's revision instructions:\n${instructions}`
+        : sourceText;
+      const answer = `Revised German report:\n${result.text}\n\nTranslation (${lang}):\n${translation || '[not available]'}\n\nAI feedback:\n${result.feedback || ''}`;
+      await db.addAiSupportLog(env.DB, {
+        user_id: user.user_id, username: user.username, first_name: user.first_name,
+        lang, question, answer, provider: result.provider || null,
+        feature: preserveOriginal ? 'report_revision_followup' : 'report_revision', created_at: ts,
+      });
+    } catch (logError) {
+      console.error('report AI conversation log failed', logError?.message || logError);
+    }
     await clearMode(user.user_id);
     await showPreview(ctx, draft, lang);
   }
 
-  function phraseOccurs(report, phrase) {
-    const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase('de').replace(/\s+/g, ' ').trim();
-    return normalize(report).includes(normalize(phrase));
+  function wordSelectionText(state, lang, note = '') {
+    state = normalizeWordSelectionState(state);
+    let text = `${t(lang, 'report_words_intro')}\n\n`;
+    if (state.vocabulary.length) {
+      text += state.vocabulary.map((v, i) => `${state.selected.includes(i) ? '☑️' : '▫️'} ${i + 1}. <b>${ai.toTelegramHtml(v.german)}</b> — ${ai.toTelegramHtml(v[`meaning_${lang}`] || v.meaning_en || '')}`).join('\n');
+      text += '\n';
+    } else {
+      text += `${t(lang, 'report_words_no_ai')}\n`;
+    }
+    if (state.custom.length) {
+      text += `\n<b>✍️ Your own:</b> ${state.custom.map(escHtml).join(' · ')}\n`;
+    }
+    text += `\n<b>${state.selected.length + state.custom.length}/5</b> selected. ${escHtml(t(lang, 'report_words_instructions'))}`;
+    if (note) text += `\n\n${escHtml(note)}`;
+    return text;
   }
 
-  async function sendWordSelectionPrompt(ctx, userId, lang, draft) {
+  function wordSelectionKeyboard(state, lang) {
+    state = normalizeWordSelectionState(state);
+    const kb = new InlineKeyboard();
+    state.vocabulary.forEach((v, i) => {
+      const checked = state.selected.includes(i);
+      kb.text(`${checked ? '☑️' : '▫️'} ${i + 1}. ${String(v.german).slice(0, 34)}`, `r:words:toggle:${i}`).row();
+    });
+    const availableSlots = Math.max(0, 5 - state.custom.length);
+    const selectable = state.vocabulary.map((_, i) => i).slice(0, availableSlots);
+    if (selectable.length) {
+      const allSelected = selectable.every(i => state.selected.includes(i)) &&
+        state.selected.length === selectable.length;
+      kb.text(allSelected ? '↩️ Deselect all' : '☑️ Select all', 'r:words:all').row();
+    }
+    kb.text('✍️ Write your own', 'r:words:custom').row();
+    if (state.selected.length + state.custom.length) {
+      kb.text(`📥 Submit (${state.selected.length + state.custom.length}/5)`, 'r:words:submit').row();
+    }
+    kb.text(t(lang, 'b_skip_words'), 'r:words:skip');
+    return kb;
+  }
+
+  async function updateWordSelectionMessage(userId, state, lang, note = '') {
+    state = normalizeWordSelectionState(state);
+    const messageId = Number(state.prompt_message_id);
+    if (!messageId) return;
+    await bot.api.editMessageText(userId, messageId, wordSelectionText(state, lang, note), {
+      parse_mode: 'HTML',
+      reply_markup: wordSelectionKeyboard(state, lang),
+      disable_web_page_preview: true,
+    }).catch(e => console.error('word selection prompt update failed', e?.description || e));
+  }
+
+  async function sendWordSelectionPrompt(ctx, user, lang, draft) {
     let vocabulary = [];
     try { vocabulary = JSON.parse(draft.vocabulary || '[]'); } catch {}
     vocabulary = (Array.isArray(vocabulary) ? vocabulary : [])
       .filter(v => v && typeof v.german === 'string' && v.german.trim() && phraseOccurs(draft.revised, v.german))
       .slice(0, 5);
-    await db.setState(env.DB, 0, `report_words_${userId}`, JSON.stringify({
+    const state = {
       chat_id: draft.chat_id, report_date: draft.date, report_text: draft.revised,
-      vocabulary, created_at: nowSec(),
-    }));
-
-    let text = `${t(lang, 'report_words_intro')}\n\n`;
-    if (vocabulary.length) {
-      text += vocabulary.map((v, i) => `${i + 1}. <b>${escHtml(v.german)}</b> — ${escHtml(v[`meaning_${lang}`] || v.meaning_en || '')}`).join('\n');
-      text += '\n\n';
-    } else {
-      text += `${t(lang, 'report_words_no_ai')}\n\n`;
-    }
-    text += t(lang, 'report_words_instructions');
-    const kb = new InlineKeyboard().text(t(lang, 'b_skip_words'), 'r:words:skip');
-    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+      vocabulary, selected: [], custom: [], awaiting_custom: false,
+      created_at: nowSec(),
+    };
+    const sent = await ctx.reply(wordSelectionText(state, lang), {
+      parse_mode: 'HTML', reply_markup: wordSelectionKeyboard(state, lang),
+      disable_web_page_preview: true,
+    });
+    state.prompt_message_id = sent.message_id;
+    await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
   }
 
-  async function acceptWordSelection(ctx, user, lang, input, stateRaw) {
-    let state;
-    try { state = JSON.parse(stateRaw); } catch { state = null; }
-    if (!state || nowSec() - Number(state.created_at || 0) > WORD_PICK_TTL) {
-      await db.delState(env.DB, 0, `report_words_${user.user_id}`);
-      await ctx.reply(t(lang, 'report_words_expired'));
-      return true;
+  async function submitWordSelection(ctx, user, lang, state) {
+    state = normalizeWordSelectionState(state);
+    const selected = state.vocabulary.filter((_, index) => state.selected.includes(index)).map(v => String(v.german).trim());
+    const unique = [...new Map([...selected, ...state.custom].map(x => [normalizePhrase(x), x])).values()];
+    if (!unique.length) {
+      await updateWordSelectionMessage(user.user_id, state, lang, t(lang, 'report_words_invalid'));
+      return;
     }
-    const parts = normalizeWordSelectionInput(input);
-    if (!parts.length) { await ctx.reply(t(lang, 'report_words_invalid')); return true; }
-
-    const selected = [];
-    const suggestions = Array.isArray(state.vocabulary) ? state.vocabulary : [];
-    for (const part of parts) {
-      if (/^\d+$/.test(part)) {
-        const item = suggestions[Number(part) - 1];
-        if (!item) { await ctx.reply(t(lang, 'report_words_invalid')); return true; }
-        selected.push(String(item.german).trim());
-      } else {
-        const phrase = part.replace(/^['"“”]+|['"“”]+$/g, '').trim();
-        if (!phrase || phrase.length > 120 || !phraseOccurs(state.report_text, phrase)) {
-          await ctx.reply(t(lang, 'report_words_must_be_in_report', { phrase: phrase.slice(0, 80) }));
-          return true;
-        }
-        selected.push(phrase);
-      }
+    if (unique.length > 5) {
+      await updateWordSelectionMessage(user.user_id, state, lang, t(lang, 'report_words_max'));
+      return;
     }
-    const unique = [...new Map(selected.map(x => [x.toLocaleLowerCase('de'), x])).values()];
-    if (unique.length > 5) { await ctx.reply(t(lang, 'report_words_max')); return true; }
 
-    await ctx.reply(t(lang, 'report_words_processing'));
+    await bot.api.editMessageText(user.user_id, state.prompt_message_id, t(lang, 'report_words_processing')).catch(() => {});
     let translated;
-    try { translated = await ai.translateWords(env, unique); }
-    catch (e) {
+    try {
+      translated = await ai.translateWords(env, unique);
+    } catch (e) {
       console.error('report word translation failed', e?.message || e);
-      await ctx.reply(t(lang, 'report_words_retry'));
-      return true;
+      state.awaiting_custom = false;
+      await updateWordSelectionMessage(user.user_id, state, lang, t(lang, 'report_words_retry'));
+      return;
     }
+
     const batchId = await db.addReportWordBatch(env.DB, {
       user_id: user.user_id, username: user.username, first_name: user.first_name,
       chat_id: state.chat_id, report_date: state.report_date, report_text: state.report_text,
       words: translated, created_at: nowSec(),
     });
+    try {
+      await db.addAiSupportLog(env.DB, {
+        user_id: user.user_id, username: user.username, first_name: user.first_name, lang,
+        question: `Vocabulary selected from report:\n${unique.join(', ')}`,
+        answer: translated.map(w => `${w.word}: FA ${w.fa} | EN ${w.en} | DE ${w.de}`).join('\n'),
+        provider: 'AI vocabulary translation', feature: 'report_vocabulary', created_at: nowSec(),
+      });
+    } catch (logError) { console.error('report vocabulary conversation log failed', logError?.message || logError); }
     await db.delState(env.DB, 0, `report_words_${user.user_id}`);
+    await bot.api.deleteMessage(user.user_id, state.prompt_message_id).catch(() => {});
 
     const displayName = user.first_name || user.username || `User ${user.user_id}`;
     const adminText = `<b>📥 Words suggested by user</b>\n\n` +
       `👤 <a href="tg://user?id=${Number(user.user_id)}">${escHtml(displayName)}</a> ` +
       `(ID: <code>${Number(user.user_id)}</code>)\n` +
       `📅 ${escHtml(state.report_date)}\n\n` +
-      translated.map((w, i) => `${i + 1}. <b>${escHtml(w.word)}</b>\n   🇮🇷 ${escHtml(w.fa)}\n   🇬🇧 ${escHtml(w.en)}\n   🇩🇪 ${escHtml(w.de)}`).join('\n\n');
+      translated.map((w, i) => `${i + 1}. <b>${ai.toTelegramHtml(w.word)}</b>\n   🇮🇷 ${ai.toTelegramHtml(w.fa)}\n   🇬🇧 ${ai.toTelegramHtml(w.en)}\n   🇩🇪 ${ai.toTelegramHtml(w.de)}`).join('\n\n');
     const adminKb = new InlineKeyboard().text('👁 Review word list', `a:wordbatch:${batchId}`);
     for (const adminId of helpers.adminIds()) {
       try { await bot.api.sendMessage(adminId, adminText, { parse_mode: 'HTML', reply_markup: adminKb }); }
       catch (e) { console.error('word suggestion notification failed', adminId, e?.description || e); }
     }
-    await ctx.reply(t(lang, 'report_words_submitted'));
-    return true;
+    if (sendTemporary) await sendTemporary(ctx, t(lang, 'report_words_submitted'), {}, { delaySeconds: 30, trigger: 'timer' });
+    else await ctx.reply(t(lang, 'report_words_submitted'));
   }
 
+  bot.callbackQuery(/^r:words:toggle:(\d)$/, guarded(async (ctx, user, lang) => {
+    let state;
+    try { state = JSON.parse(await db.getState(env.DB, 0, `report_words_${user.user_id}`) || 'null'); } catch {}
+    if (!state || nowSec() - Number(state.created_at || 0) > WORD_PICK_TTL) {
+      await db.delState(env.DB, 0, `report_words_${user.user_id}`);
+      return ctx.deleteMessage().catch(() => {});
+    }
+    state = toggleSuggestedWord(state, Number(ctx.match[1]));
+    await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
+    return updateWordSelectionMessage(user.user_id, state, lang,
+      state.selectionError === 'max' ? t(lang, 'report_words_max') : '');
+  }));
+
+  bot.callbackQuery('r:words:all', guarded(async (ctx, user, lang) => {
+    let state;
+    try { state = JSON.parse(await db.getState(env.DB, 0, `report_words_${user.user_id}`) || 'null'); } catch {}
+    if (!state) return ctx.deleteMessage().catch(() => {});
+    state = toggleAllSuggestedWords(state);
+    await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
+    return updateWordSelectionMessage(user.user_id, state, lang);
+  }));
+
+  bot.callbackQuery('r:words:custom', guarded(async (ctx, user, lang) => {
+    let state;
+    try { state = JSON.parse(await db.getState(env.DB, 0, `report_words_${user.user_id}`) || 'null'); } catch {}
+    if (!state) return ctx.deleteMessage().catch(() => {});
+    if (state.selected.length + state.custom.length >= 5) {
+      return updateWordSelectionMessage(user.user_id, state, lang, t(lang, 'report_words_max'));
+    }
+    state.awaiting_custom = true;
+    await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
+    await bot.api.editMessageText(user.user_id, state.prompt_message_id,
+      `${wordSelectionText(state, lang)}\n\n${escHtml(t(lang, 'report_words_custom_prompt'))}`,
+      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().text('⬅️ Back to selection', 'r:words:custom:cancel') }).catch(() => {});
+  }));
+
+  bot.callbackQuery('r:words:custom:cancel', guarded(async (ctx, user, lang) => {
+    let state;
+    try { state = JSON.parse(await db.getState(env.DB, 0, `report_words_${user.user_id}`) || 'null'); } catch {}
+    if (!state) return ctx.deleteMessage().catch(() => {});
+    state.awaiting_custom = false;
+    await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
+    return updateWordSelectionMessage(user.user_id, state, lang);
+  }));
+
+  bot.callbackQuery('r:words:submit', guarded(async (ctx, user, lang) => {
+    let state;
+    try { state = JSON.parse(await db.getState(env.DB, 0, `report_words_${user.user_id}`) || 'null'); } catch {}
+    if (!state || nowSec() - Number(state.created_at || 0) > WORD_PICK_TTL) {
+      await db.delState(env.DB, 0, `report_words_${user.user_id}`);
+      return ctx.deleteMessage().catch(() => {});
+    }
+    return submitWordSelection(ctx, user, lang, state);
+  }));
+
   bot.callbackQuery('r:words:skip', guarded(async (ctx, user, lang) => {
+    let state;
+    try { state = JSON.parse(await db.getState(env.DB, 0, `report_words_${user.user_id}`) || 'null'); } catch {}
     await db.delState(env.DB, 0, `report_words_${user.user_id}`);
+    const promptId = Number(state?.prompt_message_id || ctx.callbackQuery?.message?.message_id || 0);
+    if (promptId) await bot.api.deleteMessage(user.user_id, promptId).catch(() => {});
+    if (sendTemporary) return sendTemporary(ctx, t(lang, 'report_words_skipped'), {}, { delaySeconds: 30, trigger: 'timer' });
     return ctx.reply(t(lang, 'report_words_skipped'));
   }));
 
   bot.callbackQuery('r:translate', guarded(async (ctx, user, lang) => {
     const draft = await current(user.user_id);
     if (!draft) return show(ctx, t(lang, 'report_expired'), helpers.backKb(lang));
-    await ctx.reply(t(lang, 'report_translation_working'));
+    const loading = await ctx.reply(t(lang, 'report_translation_working'));
     try {
       draft.translation = await ai.translateMessage(env, draft.revised, lang);
       draft.updated_at = nowSec();
       await db.saveDraft(env.DB, draft);
+      try {
+        await db.addAiSupportLog(env.DB, {
+          user_id: user.user_id, username: user.username, first_name: user.first_name, lang,
+          question: `Translate the revised German report into ${lang}:\n${draft.revised}`,
+          answer: draft.translation, provider: 'AI report translation',
+          feature: 'report_translation', created_at: nowSec(),
+        });
+      } catch (logError) { console.error('manual report translation log failed', logError?.message || logError); }
+      await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
       return showPreview(ctx, draft, lang);
     } catch (e) {
       console.error('manual report translation retry failed', e?.message || e);
+      await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
+      if (sendTemporary) return sendTemporary(ctx, t(lang, 'report_translation_unavailable'), {}, { trigger: 'next_action' });
       return ctx.reply(t(lang, 'report_translation_unavailable'));
     }
   }));
@@ -409,6 +649,7 @@ export function registerLearning(bot, env, helpers) {
   bot.callbackQuery('r:cancel', guarded(async (ctx, user, lang) => {
     await db.deleteDraft(env.DB, user.user_id);
     await clearMode(user.user_id);
+    await deletePreviewMessages(user.user_id);
     return showMenu(ctx, user, t(lang, 'report_discarded'));
   }));
 
@@ -439,7 +680,8 @@ export function registerLearning(bot, env, helpers) {
     const kb = new InlineKeyboard();
     const options = Array.isArray(q.options) ? q.options : JSON.parse(q.options);
     options.forEach((option, i) => kb.text(option.slice(0, 55), `q:${q.id}:${i}`).row());
-    await ctx.reply(t(lang, 'quiz_question', { word: q.word }), { reply_markup: kb });
+    const sent = await ctx.reply(t(lang, 'quiz_question', { word: q.word }), { reply_markup: kb });
+    await db.setState(env.DB, 0, `quiz_message_${user.user_id}`, String(sent.message_id));
     return true;
   }
 
@@ -453,8 +695,11 @@ export function registerLearning(bot, env, helpers) {
     const recorded = await db.answerQuiz(env.DB, q.id, ctx.from.id, selected, correct, nowSec());
     const lang = await db.getLang(env.DB, ctx.from.id);
     await ctx.answerCallbackQuery(t(lang, correct ? 'quiz_correct_short' : 'quiz_wrong_short'));
-    await ctx.editMessageReplyMarkup().catch(() => {});
-    await ctx.reply(t(lang, correct ? 'quiz_correct' : 'quiz_wrong', { answer: q.correct }));
+    const quizMessageId = Number(await db.getState(env.DB, 0, `quiz_message_${q.user_id}`) || ctx.callbackQuery.message?.message_id || 0);
+    if (quizMessageId) await bot.api.deleteMessage(ctx.chat.id, quizMessageId).catch(() => {});
+    await db.delState(env.DB, 0, `quiz_message_${q.user_id}`);
+    if (sendTemporary) await sendTemporary(ctx, t(lang, correct ? 'quiz_correct' : 'quiz_wrong', { answer: q.correct }), {}, { delaySeconds: 30, trigger: 'timer' });
+    else await ctx.reply(t(lang, correct ? 'quiz_correct' : 'quiz_wrong', { answer: q.correct }));
     if (recorded) await publish(ctx, q.user_id, lang);
   });
 
@@ -475,28 +720,28 @@ export function registerLearning(bot, env, helpers) {
 
   async function publish(ctx, userId, lang) {
     const draft = await current(userId);
-    if (!draft) return ctx.reply(t(lang, 'report_expired'));
+    if (!draft) return transientError(ctx, lang, 'report_expired');
     const group = await db.getUserGroup(env.DB, userId);
-    if (!group || group.chat_id !== draft.chat_id) return ctx.reply(t(lang, 'report_no_group'));
-    if (draft.date !== logic.todayTehran()) { await db.deleteDraft(env.DB, userId); return ctx.reply(t(lang, 'report_expired')); }
+    if (!group || group.chat_id !== draft.chat_id) return transientError(ctx, lang, 'report_no_group');
+    if (draft.date !== logic.todayTehran()) { await db.deleteDraft(env.DB, userId); return transientError(ctx, lang, 'report_expired'); }
     const limit = await db.getSettings(env.DB, draft.chat_id);
-    if (draft.revised.length < limit) return ctx.reply(t(lang, 'report_short', { limit, length: draft.revised.length, missing: limit - draft.revised.length }));
-    if (lang !== 'de' && !String(draft.translation || '').trim()) return ctx.reply(t(lang, 'report_translation_required'));
+    if (draft.revised.length < limit) return transientError(ctx, lang, 'report_short', { limit, length: draft.revised.length, missing: limit - draft.revised.length });
+    if (lang !== 'de' && !String(draft.translation || '').trim()) return transientError(ctx, lang, 'report_translation_required');
     const hash = logic.textHash(draft.revised);
     const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 30 }).toISODate();
-    if (await db.isCopy(env.DB, draft.chat_id, hash, since, userId, draft.date)) return ctx.reply(t(lang, 'report_copy'));
-    if (await db.findReportId(env.DB, draft.chat_id, userId, draft.date)) return ctx.reply(t(lang, 'report_already'));
+    if (await db.isCopy(env.DB, draft.chat_id, hash, since, userId, draft.date)) return transientError(ctx, lang, 'report_copy');
+    if (await db.findReportId(env.DB, draft.chat_id, userId, draft.date)) return transientError(ctx, lang, 'report_already');
 
     const owner = await db.getUser(env.DB, userId);
     const displayName = owner?.first_name || owner?.username || `User ${userId}`;
     const groupMessage = `<b>📝 Report by <a href="tg://user?id=${Number(userId)}">${escHtml(displayName)}</a> ` +
-      `(ID: <code>${Number(userId)}</code>)</b>\n\n${escHtml(draft.revised)}`;
+      `(ID: <code>${Number(userId)}</code>)</b>\n\n${ai.toTelegramHtml(draft.revised)}`;
     let sent;
     try {
       sent = await bot.api.sendMessage(draft.chat_id, groupMessage, { parse_mode: 'HTML', disable_web_page_preview: true });
     } catch (err) {
       console.error('Failed to send report to chat', draft.chat_id, err?.description || err);
-      return ctx.reply(t(lang, 'ai_unavailable'));
+      return transientError(ctx, lang, 'ai_unavailable');
     }
     let saved = false;
     try { saved = await db.saveReport(env.DB, draft.chat_id, userId, draft.date, draft.revised, hash,
@@ -504,16 +749,31 @@ export function registerLearning(bot, env, helpers) {
     finally {
       if (!saved) await bot.api.deleteMessage(draft.chat_id, sent.message_id).catch(() => {});
     }
-    if (!saved) return ctx.reply(t(lang, 'report_already'));
+    if (!saved) return transientError(ctx, lang, 'report_already');
     await db.deleteDraft(env.DB, userId);
     await clearMode(userId);
+    const storedSummaryId = Number(await db.getState(env.DB, 0, `report_preview_summary_${userId}`) || 0);
+    const callbackText = String(ctx.callbackQuery?.message?.text || '');
+    const legacySummaryId = /Review the revised report above|Prüfe den überarbeiteten Bericht|گزارش اصلاح‌شده را در پیام بالا بررسی/.test(callbackText)
+      ? Number(ctx.callbackQuery?.message?.message_id || 0) : 0;
+    const summaryId = storedSummaryId || legacySummaryId;
+    if (summaryId) await bot.api.deleteMessage(userId, summaryId).catch(() => {});
+    await db.delState(env.DB, 0, `report_preview_summary_${userId}`);
+    // The revised report, translation and original user input remain available for comparison.
+    await db.delState(env.DB, 0, `report_preview_messages_${userId}`);
     if (refreshDailyStatus) {
       try { await refreshDailyStatus(bot, env.DB, draft.chat_id); }
       catch (e) { console.error('daily status refresh after report failed', e?.message || e); }
     }
-    await ctx.reply(t(lang, 'report_sent', { group: group.title || group.chat_id,
-      bonus: draft.related ? t(lang, 'report_bonus') : '' }));
-    await sendWordSelectionPrompt(ctx, userId, lang, draft);
+    if (sendTemporary) {
+      await sendTemporary(ctx, t(lang, 'report_sent', {
+        group: group.title || group.chat_id, bonus: draft.related ? t(lang, 'report_bonus') : '',
+      }), {}, { delaySeconds: 30, trigger: 'timer' });
+    } else {
+      await ctx.reply(t(lang, 'report_sent', { group: group.title || group.chat_id,
+        bonus: draft.related ? t(lang, 'report_bonus') : '' }));
+    }
+    await sendWordSelectionPrompt(ctx, owner || { user_id: userId }, lang, draft);
   }
 
   bot.command('dictionary', async (ctx) => {
@@ -523,35 +783,82 @@ export function registerLearning(bot, env, helpers) {
     const lang = u?.lang || 'en';
     let word = String(ctx.match || '').trim();
     if (ctx.message.reply_to_message) word = ctx.message.reply_to_message.text || ctx.message.reply_to_message.caption || word;
-    if (!word) return ctx.reply(t(lang, 'dictionary_usage'));
-    if (word.length > 120) return ctx.reply(t(lang, 'dictionary_too_long'));
-    await ctx.reply(t(lang, 'dictionary_working'));
+    if (!word) return sendTemporary ? sendTemporary(ctx, t(lang, 'dictionary_usage'), {}, { trigger: 'next_action' }) : ctx.reply(t(lang, 'dictionary_usage'));
+    if (word.length > 120) return sendTemporary ? sendTemporary(ctx, t(lang, 'dictionary_too_long'), {}, { trigger: 'next_action' }) : ctx.reply(t(lang, 'dictionary_too_long'));
+    const loading = await ctx.reply(t(lang, 'dictionary_working'));
     try {
       const translation = await ai.translateWord(env, word);
+      try {
+        await db.addAiSupportLog(env.DB, {
+          user_id: ctx.from.id, username: u?.username || ctx.from.username || null,
+          first_name: u?.first_name || ctx.from.first_name || null, lang,
+          question: `/dictionary ${word}`,
+          answer: `Persian: ${translation.fa}\nEnglish: ${translation.en}\nGerman definition: ${translation.de}`,
+          provider: 'AI dictionary translation', feature: 'dictionary', created_at: nowSec(),
+        });
+      } catch (logError) { console.error('dictionary conversation log failed', logError?.message || logError); }
       const id = await db.addDictionarySuggestion(env.DB, ctx.from.id, translation, nowSec());
       const kb = new InlineKeyboard().text('✅ Approve', `a:dy:${id}`).text('❌ Reject', `a:dx:${id}`);
       const suggesterName = u?.first_name || u?.username || `User ${ctx.from.id}`;
       const adminText = `<b>📚 Dictionary suggestion #${id}</b>\n` +
-        `<b>${escHtml(translation.word)}</b>\n\n🇮🇷 ${escHtml(translation.fa)}\n🇬🇧 ${escHtml(translation.en)}\n🇩🇪 ${escHtml(translation.de)}\n\n` +
+        `<b>${ai.toTelegramHtml(translation.word)}</b>\n\n🇮🇷 ${ai.toTelegramHtml(translation.fa)}\n🇬🇧 ${ai.toTelegramHtml(translation.en)}\n🇩🇪 ${ai.toTelegramHtml(translation.de)}\n\n` +
         `Suggested by: <a href="tg://user?id=${Number(ctx.from.id)}">${escHtml(suggesterName)}</a> (ID <code>${Number(ctx.from.id)}</code>)`;
       for (const adminId of helpers.adminIds()) {
         try { await bot.api.sendMessage(adminId, adminText, { reply_markup: kb, parse_mode: 'HTML' }); }
         catch (e) { console.error('dictionary admin notification failed', adminId, e?.description || e); }
       }
-      await ctx.reply(t(lang, 'dictionary_sent'));
+      await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
+      if (sendTemporary) return sendTemporary(ctx, t(lang, 'dictionary_sent'), {}, { delaySeconds: 30, trigger: 'timer' });
+      return ctx.reply(t(lang, 'dictionary_sent'));
     } catch (e) {
       console.error('dictionary failed', e?.message || e);
-      await ctx.reply(t(lang, 'ai_unavailable'));
+      await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
+      return sendTemporary ? sendTemporary(ctx, t(lang, 'ai_unavailable'), {}, { trigger: 'next_action' }) : ctx.reply(t(lang, 'ai_unavailable'));
     }
   });
 
   // Called from the main private text handler before ordinary menu fallback.
   async function handleText(ctx, user, lang, text) {
     const wordPick = await db.getState(env.DB, 0, `report_words_${user.user_id}`);
-    if (wordPick) return acceptWordSelection(ctx, user, lang, text, wordPick);
+    if (wordPick) {
+      let state;
+      try { state = JSON.parse(wordPick); } catch { state = null; }
+      if (!state || nowSec() - Number(state.created_at || 0) > WORD_PICK_TTL) {
+        await db.delState(env.DB, 0, `report_words_${user.user_id}`);
+        if (state?.prompt_message_id) await bot.api.deleteMessage(user.user_id, Number(state.prompt_message_id)).catch(() => {});
+        await ctx.deleteMessage().catch(() => {});
+        if (sendTemporary) await sendTemporary(ctx, t(lang, 'report_words_expired'), {}, { trigger: 'next_action' });
+        return true;
+      }
+      if (!state.awaiting_custom) {
+        await ctx.deleteMessage().catch(() => {});
+        await updateWordSelectionMessage(user.user_id, state, lang, 'Please use the buttons to select words. Choose “Write your own” to add a custom phrase.');
+        return true;
+      }
+      const phrases = normalizeWordSelectionInput(text);
+      const result = addCustomReportWords(state, phrases);
+      await ctx.deleteMessage().catch(() => {});
+      if (!result.ok) {
+        const note = result.reason === 'max' ? t(lang, 'report_words_max')
+          : t(lang, 'report_words_must_be_in_report', { phrase: result.phrase || '' });
+        state.awaiting_custom = false;
+        await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
+        await updateWordSelectionMessage(user.user_id, state, lang, note);
+        return true;
+      }
+      state = result.state;
+      await db.setState(env.DB, 0, `report_words_${user.user_id}`, JSON.stringify(state));
+      await updateWordSelectionMessage(user.user_id, state, lang);
+      return true;
+    }
     const mode = await db.getState(env.DB, 0, `report_mode_${user.user_id}`);
     if (!mode) return false;
-    if (text.length > MAX_DRAFT) { await ctx.reply(t(lang, 'report_too_long', { max: MAX_DRAFT })); return true; }
+    if (text.length > MAX_DRAFT) {
+      if (mode === 'revise') await ctx.deleteMessage().catch(() => {});
+      if (sendTemporary) await sendTemporary(ctx, t(lang, 'report_too_long', { max: MAX_DRAFT }), {}, { trigger: 'next_action' });
+      else await ctx.reply(t(lang, 'report_too_long', { max: MAX_DRAFT }));
+      return true;
+    }
     if (!['draft', 'edit', 'revise'].includes(mode)) return false;
     
     // Validate German effort for new drafts and edits (not for revisions with instructions)
@@ -575,14 +882,23 @@ export function registerLearning(bot, env, helpers) {
     try {
       if (mode === 'revise') {
         const draft = await current(user.user_id);
-        if (!draft) { await clearMode(user.user_id); await ctx.reply(t(lang, 'report_expired')); return true; }
+        if (!draft) {
+          await clearMode(user.user_id);
+          await ctx.deleteMessage().catch(() => {});
+          if (sendTemporary) await sendTemporary(ctx, t(lang, 'report_expired'), {}, { trigger: 'next_action' });
+          else await ctx.reply(t(lang, 'report_expired'));
+          return true;
+        }
         await revise(ctx, user, lang, draft.revised, text, true);
+        await ctx.deleteMessage().catch(() => {});
       } else {
         await revise(ctx, user, lang, text);
       }
     } catch (e) {
       console.error('report revision failed', e?.message || e);
-      await ctx.reply(t(lang, 'ai_unavailable'));
+      if (mode === 'revise') await ctx.deleteMessage().catch(() => {});
+      if (sendTemporary) await sendTemporary(ctx, t(lang, 'ai_unavailable'), {}, { trigger: 'next_action' });
+      else await ctx.reply(t(lang, 'ai_unavailable'));
     }
     return true;
   }
@@ -597,7 +913,8 @@ export async function postDailyThemes(bot, env) {
       if (await db.getTheme(env.DB, group.chat_id, logic.todayTehran())) continue;
       const theme = await ai.makeTheme(env, group.level);
       await db.saveTheme(env.DB, group.chat_id, logic.todayTehran(), theme.theme, theme.prompt, nowSec());
-      await bot.api.sendMessage(group.chat_id, `💡 Today's writing theme: ${theme.theme}\n${theme.prompt}\n\nWrite about it in your private AI report to earn +10 bonus points.`);
+      const themeMessage = `<b>💡 Today's writing theme:</b> ${ai.toTelegramHtml(theme.theme)}\n${ai.toTelegramHtml(theme.prompt)}\n\nWrite about it in your private AI report to earn +10 bonus points.`;
+      await bot.api.sendMessage(group.chat_id, themeMessage, { parse_mode: 'HTML', disable_web_page_preview: true });
     } catch (e) { console.error(`Theme failed for chat ${group.chat_id}:`, e?.message || e); }
   }
 }

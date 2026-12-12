@@ -8,6 +8,7 @@ import { registerLearning, postDailyThemes } from './learning.js';
 import { replaceMessage } from './replace.js';
 import { refreshDailyStatus } from './status.js';
 import { ensureSchema } from './schema.js';
+import { cleanupChatMessages, cleanupDueMessages } from './message-cleanup.js';
 import { t } from './i18n.js';
 
 const RETENTION_DAYS = 120; // reports kept for streaks
@@ -68,24 +69,29 @@ async function reportError(bot, env, err) {
   } catch { /* ignore */ }
 }
 
-function createBot(env) {
+function createBot(env, executionCtx = null) {
   const cfg = {};
   if (env.API_ROOT) cfg.client = { apiRoot: env.API_ROOT };
   if (cachedBotInfo) cfg.botInfo = cachedBotInfo;     // skips getMe on every update
   const bot = new Bot(env.BOT_TOKEN, cfg);
   const notify = (text) => seats.notifyAdmins(bot, env, text);
 
-  // Commands are not case-sensitive: /Status == /status (the @botname part is kept as is)
-  bot.use((ctx, next) => {
+  // Commands are case-insensitive. They are deleted after processing because
+  // the command itself is not useful chat history; meaningful replies/results stay.
+  bot.use(async (ctx, next) => {
     const m = ctx.message;
     const e = m?.entities?.find((x) => x.type === 'bot_command' && x.offset === 0);
+    const commandMessage = e ? { chatId: m.chat.id, messageId: m.message_id } : null;
     if (e && m.text) {
       const tok = m.text.slice(0, e.length);
       const at = tok.indexOf('@');
       const lowered = (at === -1 ? tok : tok.slice(0, at)).toLowerCase() + (at === -1 ? '' : tok.slice(at));
       m.text = lowered + m.text.slice(e.length);
     }
-    return next();
+    if (commandMessage) {
+      await bot.api.deleteMessage(commandMessage.chatId, commandMessage.messageId).catch(() => {});
+    }
+    await next();
   });
 
   // send a group message; the previous one of the same kind in that chat is deleted
@@ -104,49 +110,92 @@ function createBot(env) {
 
   // ---------- private chat (menus, onboarding, admin panel, /help /rules /faq /id) ----------
   // Learning module must be initialized first to provide handlers
+  const scheduleDelete = async (chatId, messageId, delaySeconds = 30, trigger = 'timer') => {
+    const deleteAt = trigger === 'next_action' ? 0 : seats.nowSec() + Math.max(1, Number(delaySeconds) || 30);
+    try {
+      await db.scheduleMessageDeletion(env.DB, chatId, messageId, deleteAt, trigger);
+    } catch (e) {
+      console.error('could not queue temporary message deletion', chatId, messageId, e?.message || e);
+    }
+    // Cloudflare waitUntil gives us a near-30-second deletion; the D1 cron queue
+    // remains the durable fallback if the Worker invocation is terminated.
+    if (trigger === 'timer' && executionCtx?.waitUntil) {
+      const waitMs = Math.max(1000, Math.max(1, Number(delaySeconds) || 30) * 1000 - 2500);
+      const task = new Promise(resolve => setTimeout(async () => {
+        try { await bot.api.deleteMessage(chatId, messageId); } catch {}
+        try { await db.deleteMessageDeletionByMessage(env.DB, chatId, messageId); } catch {}
+        resolve();
+      }, waitMs));
+      try { executionCtx.waitUntil(task); }
+      catch (e) { console.warn('Worker waitUntil timer unavailable; D1 cleanup cron will delete the message', e?.message || e); }
+    }
+  };
+
+  const sendTemporary = async (ctx, text, extra = {}, options = {}) => {
+    const sent = await ctx.reply(text, extra);
+    await scheduleDelete(ctx.chat.id, sent.message_id, options.delaySeconds ?? 30, options.trigger || 'timer');
+    return sent;
+  };
+
   const helpers = {
     gate: async (ctx) => {
       const user = await db.getUser(env.DB, ctx.from.id);
       if (!user) return null;
       if (!user.lang || !user.rules_ok) return null;
-      // Check channel membership
       try {
         const member = await ctx.api.getChatMember(env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL, user.user_id);
         if (!['member', 'administrator', 'creator'].includes(member.status)) return null;
       } catch { return null; }
       return user;
     },
-    show: async (ctx, text, kb) => {
-      const opts = kb ? { reply_markup: kb } : {};
-      if (ctx.callbackQuery) {
-        try { await ctx.editMessageText(text, opts); return; }
-        catch (e) { if (String(e.description || e).includes('not modified')) return; }
+    show: async (ctx, text, kb, extra = {}) => {
+      const opts = { ...(kb ? { reply_markup: kb } : {}), ...extra };
+      const chatId = ctx.chat.id;
+      const previousId = Number(await db.getState(env.DB, chatId, 'last_screen') || 0);
+      const clickedId = Number(ctx.callbackQuery?.message?.message_id || 0);
+      if (ctx.callbackQuery && (!previousId || clickedId === previousId)) {
+        try {
+          await ctx.editMessageText(text, opts);
+          await db.setState(env.DB, chatId, 'last_screen', String(clickedId));
+          return;
+        } catch (e) {
+          if (/message is not modified/i.test(String(e?.description || e))) {
+            if (clickedId) await db.setState(env.DB, chatId, 'last_screen', String(clickedId));
+            return;
+          }
+        }
+      } else if (ctx.callbackQuery && clickedId && previousId && clickedId !== previousId) {
+        await ctx.api.deleteMessage(chatId, clickedId).catch(() => {});
       }
-      await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'screen', () => ctx.reply(text, opts))
+      await replaceMessage(ctx.api, env.DB, chatId, 'screen', () => ctx.reply(text, opts))
         .catch((err) => console.error('show failed', err));
     },
     showMenu: async (ctx, user) => {
-      // Just redirect to menu callback
-      const kb = new InlineKeyboard()
-        .text('🏠 Main menu', 'menu');
-      await ctx.reply(t(user.lang, 'menu'), { reply_markup: kb });
+      const kb = new InlineKeyboard().text('🏠 Main menu', 'menu');
+      const chatId = ctx.chat.id;
+      await replaceMessage(ctx.api, env.DB, chatId, 'screen',
+        () => ctx.reply(t(user.lang, 'menu'), { reply_markup: kb }));
     },
     backKb: (lang) => new InlineKeyboard().text(t(lang, 'b_back'), 'menu'),
     isAdmin: (id) => seats.isAdminId(env, id),
     adminIds: () => seats.adminIds(env),
     refreshDailyStatus,
+    scheduleDelete,
+    sendTemporary,
     dmThenNote: async (ctx, lang, sendFn) => {
       try {
         await sendFn(ctx.api);
-        await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(t(lang, 'dm_ok')));
+        const sent = await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(t(lang, 'dm_ok')));
+        if (sent?.message_id) await scheduleDelete(ctx.chat.id, sent.message_id, 30, 'timer');
       } catch {
-        await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note',
+        const sent = await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note',
           () => ctx.reply(t(lang, 'dm_fail', { bot: ctx.me.username })));
+        if (sent?.message_id) await scheduleDelete(ctx.chat.id, sent.message_id, 30, 'timer');
       }
     },
   };
   const learning = registerLearning(bot, env, helpers);
-  const priv = registerPrivate(bot, env, learning);
+  const priv = registerPrivate(bot, env, learning, helpers);
 
   // ---------- group commands ----------
   bot.command('ping', (ctx) => say(ctx, 'ping', 'pong'));
@@ -308,6 +357,15 @@ function createBot(env) {
       markSeen(`${chat.id}:${user.id}`);
       await db.logEvent(env.DB, 'join', chat.id, user.id);
       if (lg) await refreshDailyStatus(bot, env.DB, chat.id).catch(e => console.error('daily status refresh after join failed', e));
+
+      // When the user follows their personal invite URL and successfully joins,
+      // remove that invitation message and replace it with the current private menu.
+      const inviteMessageId = Number(await db.getState(env.DB, user.id, 'group_invite_message_id') || 0);
+      if (inviteMessageId) {
+        await bot.api.deleteMessage(user.id, inviteMessageId).catch(() => {});
+        await db.delState(env.DB, user.id, 'group_invite_message_id');
+        await priv.openMainMenu(user.id).catch(e => console.error('open private menu after invite join failed', user.id, e?.description || e?.message || e));
+      }
     }
 
     if (wasIn && !isIn) {
@@ -327,6 +385,18 @@ function createBot(env) {
   bot.on(['message:new_chat_members', 'message:left_chat_member'], async (ctx) => {
     if (!isGroup(ctx)) return;
     await ctx.deleteMessage().catch(() => {});
+  });
+
+  // Telegram creates a separate service message every time a message is pinned
+  // or unpinned. Keep the actual daily-status message, but remove that noisy notice.
+  bot.on('message:pinned_message', async (ctx) => {
+    if (!isGroup(ctx)) return;
+    const pinnedId = Number(ctx.message?.pinned_message?.message_id || 0);
+    if (!pinnedId) return;
+    let dailyIds = [];
+    try { dailyIds = JSON.parse(await db.getState(env.DB, ctx.chat.id, 'daily_status_ids') || '[]').map(Number); } catch {}
+    // Do not suppress legitimate pin notifications for unrelated admin/member pins.
+    if (dailyIds.includes(pinnedId)) await ctx.deleteMessage().catch(() => {});
   });
 
   // private text nobody else handled (unknown commands) -> menu. Must come after all commands.
@@ -391,11 +461,20 @@ export default {
     if (!Number.isSafeInteger(update?.update_id)) return new Response('Invalid update', { status: 400 });
     // Acknowledge Telegram promptly; waitUntil keeps AI handling alive within the Worker limit.
     const handle = async () => {
-      const bot = createBot(env);
+      const bot = createBot(env, executionCtx);
       try {
         await ensureSchema(env.DB);
         await bot.init();
         if (!cachedBotInfo) cachedBotInfo = bot.botInfo;
+        const activeChatId = update.message?.chat?.id
+          ?? update.edited_message?.chat?.id
+          ?? update.callback_query?.message?.chat?.id
+          ?? update.my_chat_member?.chat?.id
+          ?? update.chat_member?.chat?.id;
+        if (activeChatId !== undefined && activeChatId !== null) {
+          await cleanupChatMessages(bot, env.DB, activeChatId, true)
+            .catch(e => console.error('message cleanup on action failed', e));
+        }
         await bot.handleUpdate(update);
       } catch (err) { await reportError(bot, env, err); }
     };
@@ -408,6 +487,7 @@ export default {
     await ensureSchema(env.DB);
     const bot = seats.cronBot(Bot, env);
     if (event.cron === '30 20 * * *') {          // 00:00 Tehran
+      try { await seats.clearPreviousDayReminders(bot, env); } catch (e) { console.error('clearPreviousDayReminders failed', e); }
       try { await postDailyReport(bot, env.DB); } catch (e) { console.error('postDailyReport failed', e); }
       try { await postDailyThemes(bot, env); } catch (e) { console.error('postDailyThemes failed', e); }
       try { await seats.enforceMissedDays(bot, env); } catch (e) { console.error('enforceMissedDays failed', e); }
@@ -419,6 +499,7 @@ export default {
         try { await seats.fillSeats(bot, env, l); } catch (e) { console.error(`fillSeats ${l} failed`, e); }
       }
       try { await seats.deliveryTick(bot, env); } catch (e) { console.error('deliveryTick failed', e); }
+      try { await cleanupDueMessages(bot, env.DB); } catch (e) { console.error('temporary message cleanup failed', e); }
       try { await seats.rehashTick(env); } catch (e) { console.error('rehashTick failed', e); }
     } else if (event.cron === '30 16 * * *') {   // 20:00 Tehran
       try { await seats.sendReminders(bot, env); } catch (e) { console.error('sendReminders failed', e); }

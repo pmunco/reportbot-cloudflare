@@ -3,6 +3,7 @@ import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
 import { t } from './i18n.js';
+import { APP_VERSION, RELEASE_NOTES } from './release.js';
 
 export const LEVELS = { A2: 'A2', B1: 'B1', B2C1: 'B2 / C1' };
 export const EXCL = 'EXCL';   // exclusive group: no queue / seat limit / join checks / missed-day kicks
@@ -69,8 +70,12 @@ async function createInviteFor(bot, env, g, userId) {
 
 export async function sendInvite(bot, env, userId, level, link) {
   const lang = await db.getLang(env.DB, userId);
+  const previousId = Number(await db.getState(env.DB, userId, 'group_invite_message_id') || 0);
+  if (previousId) await bot.api.deleteMessage(userId, previousId).catch(() => {});
   const kb = new InlineKeyboard().url(t(lang, 'b_join', { level: levelLabel(level) }), link);
-  await bot.api.sendMessage(userId, t(lang, 'invite', { level: levelLabel(level) }), { reply_markup: kb });
+  const sent = await bot.api.sendMessage(userId, t(lang, 'invite', { level: levelLabel(level) }), { reply_markup: kb });
+  if (sent?.message_id) await db.setState(env.DB, userId, 'group_invite_message_id', String(sent.message_id));
+  return sent;
 }
 
 async function revokeInvite(bot, inv, status) {
@@ -175,6 +180,9 @@ export async function cancelUserSeat(bot, env, userId) {
     await revokeInvite(bot, inv);
     await db.setInviteStatus(env.DB, inv.link, 'revoked');
   }
+  const inviteMessageId = Number(await db.getState(env.DB, userId, 'group_invite_message_id') || 0);
+  if (inviteMessageId) await bot.api.deleteMessage(userId, inviteMessageId).catch(() => {});
+  await db.delState(env.DB, userId, 'group_invite_message_id');
   for (const g of (await db.getUserGroups(env.DB, userId)).filter((x) => x.level !== EXCL)) {
     try { await kickUser(bot, g.chat_id, userId); } catch (e) { console.error('kick failed', e); }
     await db.removeMember(env.DB, g.chat_id, userId);
@@ -191,6 +199,9 @@ export async function expireInvites(bot, env) {
     await db.logEvent(env.DB, 'expire', inv.chat_id, inv.user_id);
     const inside = (await db.getUserGroups(env.DB, inv.user_id)).some((g) => g.level === inv.level);
     if (!inside) await db.updateUser(env.DB, inv.user_id, { level: null });
+    const inviteMessageId = Number(await db.getState(env.DB, inv.user_id, 'group_invite_message_id') || 0);
+    if (inviteMessageId) await bot.api.deleteMessage(inv.user_id, inviteMessageId).catch(() => {});
+    await db.delState(env.DB, inv.user_id, 'group_invite_message_id');
     levels.add(inv.level);
     try {
       const lang = await db.getLang(env.DB, inv.user_id);
@@ -212,8 +223,32 @@ export async function sendReminders(bot, env) {
     const users = await db.getUsersByIds(env.DB, todo.map((m) => m.user_id));
     for (const u of users) {
       if (!u.reminders || !u.rules_ok) continue;
-      try { await bot.api.sendMessage(u.user_id, t(u.lang || 'en', 'reminder')); } catch { /* blocked */ }
+      try {
+        const previousId = Number(await db.getState(env.DB, u.user_id, 'reminder_message_id') || 0);
+        if (previousId) await bot.api.deleteMessage(u.user_id, previousId).catch(() => {});
+        const sent = await bot.api.sendMessage(u.user_id, t(u.lang || 'en', 'reminder'));
+        await db.setState(env.DB, u.user_id, 'reminder_message_id', String(sent.message_id));
+      } catch { /* blocked */ }
     }
+  }
+}
+
+/** At 00:00 Tehran remove the previous evening's reminder from every private chat. */
+export async function clearPreviousDayReminders(bot, env) {
+  let after = 0;
+  while (true) {
+    const entries = await db.getStateEntriesByKey(env.DB, 'reminder_message_id', after, 100);
+    if (!entries.length) break;
+    for (const entry of entries) {
+      const chatId = Number(entry.chat_id);
+      const messageId = Number(entry.value);
+      if (Number.isSafeInteger(chatId) && Number.isSafeInteger(messageId)) {
+        await bot.api.deleteMessage(chatId, messageId).catch(() => {});
+      }
+    }
+    await db.deleteStateEntriesByKey(env.DB, 'reminder_message_id', entries.map(entry => entry.chat_id));
+    after = Math.max(after, ...entries.map(entry => Number(entry.chat_id)));
+    if (entries.length < 100) break;
   }
 }
 
@@ -357,8 +392,9 @@ export async function broadcastTick(bot, env) {
   if (done && job.admin_id) {
     const fin = await db.getBroadcast(env.DB, job.id);
     try {
-      await bot.api.sendMessage(job.admin_id,
+      const sentMessage = await bot.api.sendMessage(job.admin_id,
         `✅ Broadcast #${job.id} finished.\nDelivered: ${fin.sent} · Failed: ${fin.failed} (blocked the bot) · Total: ${fin.total}`);
+      await db.scheduleMessageDeletion(env.DB, job.admin_id, sentMessage.message_id, nowSec() + 30, 'timer');
     } catch { /* ignore */ }
   }
 }
@@ -399,20 +435,57 @@ export async function groupBroadcastTick(bot, env) {
   if (done && job.admin_id) {
     const fin = await db.getGroupBroadcast(env.DB, job.id);
     try {
-      await bot.api.sendMessage(job.admin_id,
+      const sentMessage = await bot.api.sendMessage(job.admin_id,
         `✅ Group broadcast #${job.id} finished.\nDelivered: ${fin.sent} · Failed: ${fin.failed} · Groups: ${fin.total}`);
+      await db.scheduleMessageDeletion(env.DB, job.admin_id, sentMessage.message_id, nowSec() + 30, 'timer');
     } catch { /* ignore */ }
   }
 }
 
-/** Queue a localized /start reminder once for every uploaded Worker version. */
-async function ensureDeploymentNotice(env) {
+/**
+ * Detect a new Worker version, create its editable Persian channel draft, and
+ * privately remind each admin to review/post it. The draft is never published
+ * automatically. The per-admin state key makes reminders idempotent across cron ticks.
+ */
+async function ensureDeploymentNotice(bot, env) {
   const versionId = String(env.CF_VERSION_METADATA?.id || '').trim();
   if (!versionId) return;
+
   const existing = await db.getDeploymentNotice(env.DB, versionId);
   if (!existing) {
     const total = await db.countUsers(env.DB);
     await db.createDeploymentNotice(env.DB, versionId, total);
+  }
+
+  const versionLabel = `v${String(APP_VERSION).replace(/^v/i, '')}`;
+  const slugPart = versionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 100) || versionLabel.replace(/[^A-Za-z0-9_-]/g, '');
+  const slug = `release-${slugPart}`;
+  const escapeHtml = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const notes = String(RELEASE_NOTES || 'بهبودها و رفع اشکال‌های نسخه جدید.').split(/\r?\n/)
+    .map(line => line.trim()).filter(Boolean)
+    .map(line => line.startsWith('•') ? escapeHtml(line) : `• ${escapeHtml(line)}`).join('\n');
+  const releaseText = `<b>🚀 به‌روزرسانی Strenger Lehrer | نسخه ${escapeHtml(versionLabel)}</b>\n\n${notes}\n\n<i>📦 نسخه ربات: ${escapeHtml(versionLabel)}</i>`;
+  const draft = await db.createAnnouncementDraft(env.DB, {
+    slug,
+    title: `🚀 Changelog ${versionLabel}`,
+    text: releaseText,
+    provider: 'deployment changelog',
+    created_at: nowSec() * 1000,
+    updated_at: nowSec() * 1000,
+  });
+
+  const keyboard = new InlineKeyboard().text('📝 Review release draft', `a:annopen:${draft.id}`);
+  for (const adminId of adminIds(env)) {
+    const reminderKey = `release_admin_notice_${versionId}_${adminId}`;
+    if (await db.getState(env.DB, 0, reminderKey)) continue;
+    try {
+      const sent = await bot.api.sendMessage(adminId,
+        `🚀 <b>Strenger Lehrer ${versionLabel} deployed</b>\n\nA new release-notes draft is ready. Please review the latest draft and press <b>Post</b> when it is approved.\n\n<i>It has not been published automatically.</i>`,
+        { parse_mode: 'HTML', reply_markup: keyboard });
+      await db.setState(env.DB, 0, reminderKey, String(sent?.message_id || 'sent'));
+    } catch (e) {
+      console.error('release draft admin reminder failed', adminId, e?.description || e?.message || e);
+    }
   }
 }
 
@@ -424,7 +497,10 @@ async function deploymentNoticeBatch(bot, env, job) {
     const results = await Promise.all(chunk.map(async user => {
       const lang = ['fa', 'en', 'de'].includes(user.lang) ? user.lang : 'en';
       try {
-        await bot.api.sendMessage(user.user_id, t(lang, 'deployment_update'));
+        const previousNotice = Number(await db.getState(env.DB, user.user_id, 'deployment_notice_message_id') || 0);
+        if (previousNotice) await bot.api.deleteMessage(user.user_id, previousNotice).catch(() => {});
+        const sent = await bot.api.sendMessage(user.user_id, t(lang, 'deployment_update', { version: `v${String(APP_VERSION).replace(/^v/i, '')}` }));
+        await db.setState(env.DB, user.user_id, 'deployment_notice_message_id', String(sent.message_id));
         return 'ok';
       } catch (e) {
         return e?.error_code === 429 ? 'rate' : 'fail';
@@ -446,7 +522,7 @@ async function deploymentNoticeBatch(bot, env, job) {
  * private-user broadcasts, then group broadcasts.
  */
 export async function deliveryTick(bot, env) {
-  await ensureDeploymentNotice(env);
+  await ensureDeploymentNotice(bot, env);
   const update = await db.getRunningDeploymentNotice(env.DB);
   if (update) return deploymentNoticeBatch(bot, env, update);
 

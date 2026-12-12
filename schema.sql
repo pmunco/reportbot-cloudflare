@@ -259,7 +259,21 @@ CREATE TABLE IF NOT EXISTS ai_support_logs (
     provider TEXT,
     created_at INTEGER NOT NULL
 );
+ALTER TABLE ai_support_logs ADD COLUMN feature TEXT NOT NULL DEFAULT 'ai_support';
 CREATE INDEX IF NOT EXISTS idx_ai_support_logs_created ON ai_support_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_support_logs_user ON ai_support_logs(user_id, created_at DESC);
 
 ALTER TABLE members ADD COLUMN first_name TEXT;
+
+
+-- Temporary bot messages are deleted on the next action or after a short TTL.
+CREATE TABLE IF NOT EXISTS message_cleanup (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    delete_at INTEGER NOT NULL DEFAULT 0,
+    trigger TEXT NOT NULL DEFAULT 'timer',
+    created_at INTEGER NOT NULL,
+    UNIQUE (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_cleanup_due ON message_cleanup(trigger, delete_at);

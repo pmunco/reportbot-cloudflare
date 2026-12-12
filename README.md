@@ -1,6 +1,6 @@
-# ReportBot v2.5.0 — deployment quick start
+# ReportBot v2.6 — deployment quick start
 
-See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. Run `npm ci`, then `npm run deploy` (or `npx wrangler deploy`) from this folder, and send `/aitest` to your bot in a private admin chat. The first scheduled minute after deployment queues the localized `/start` notice. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
+See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. **Windows one-click deployment:** double-click `deploy.cmd` in this folder; it installs dependencies, runs tests, checks Cloudflare authentication and deploys. Manual alternative: run `npm ci`, `npm test`, then `npx wrangler deploy`. Send `/aitest` to your bot in a private admin chat after deployment. The first scheduled minute after deployment creates a version-stamped Persian release draft and privately reminds each configured admin to review and publish it; the same scheduler queues the localized `/start` notice for users. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
 
 # ReportBot
 
@@ -95,10 +95,10 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - Replies are typed in the private chat with the bot and delivered to the user in their language, with a button to answer back.
 - Limit: 5 messages per user per hour. Text only.
 
-### AI Support audit log (v2.4)
-- Each successful AI Support exchange is saved with the user's name, Telegram ID, language, provider, question, answer and timestamp.
-- Users are told in the AI Support intro that conversations are saved for admin review and support improvements.
-- Admin panel → **FAQ/AI Logs** → **Download AI Q&A Logs** sends a UTF-8 CSV containing the latest 10,000 exchanges (or all records if fewer).
+### AI chatbot conversation log (v2.6)
+- AI Support exchanges, AI report revisions/follow-ups, manual report translation retries, report vocabulary translations, and AI dictionary translations are saved with the user's name, Telegram ID, language, feature, provider, question and answer.
+- Users are informed in AI Support and report-writing screens that the relevant AI conversations/content may be stored for admin review and service quality.
+- Admin panel → **FAQ/AI Logs** → **Download Chatbot Logs (CSV)** sends a UTF-8 CSV containing the latest 10,000 AI exchanges (or all records if fewer), including AI Support, report revisions/translations and dictionary interactions.
 
 ### Broadcast, backup, FAQ (v2.3)
 - **All private users**: admin panel → 📢 Broadcast → 👥 All private users. The preview shows the eligible recipient count; all configured admin IDs are excluded from recipients and the count.
@@ -107,7 +107,7 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - **Backup**: `/backup` (or panel → 💾 Backup) sends a `.sql` file with all progress (members, reports, excuses, users, queue, settings…). Restore it with
   `npx wrangler d1 execute reportbot --remote --file=reportbot-backup-<date>.sql` (run `schema.sql` first on a new database). Keep a backup before bigger changes.
 - **Announcement drafts**: admin panel → 📣 Announcements. The first opening prepares four Groq-first AI-reviewed drafts (Intro, v1.1–1.8 changelog, v2/v2.1 intro, and v2.3 changelog); Cloudflare AI is the fallback. Review each draft, edit it, and publish only when you press Post. The latest 10 draft/published entries are retained. Channel posts use Telegram HTML formatting instead of visible Markdown asterisks.
-- **Deployment notices**: each new Cloudflare Worker version is detected through the Version Metadata binding. Users receive a one-time notice in their saved language asking them to send `/start` to refresh the private-chat menu.
+- **Deployment notices**: each new Cloudflare Worker version is detected through the Version Metadata binding. Users receive a one-time notice in their saved language asking them to send `/start`; admins receive a private reminder linked to the new editable release draft. Channel posts always include the current semantic version.
 - **`/rules`** and **`/faq`** show the rules and a FAQ in the member's language (in a group the bot sends them privately).
 - **Commands are not case-sensitive** (`/Status` = `/status`).
 
@@ -355,6 +355,7 @@ npx wrangler deploy
     ├── logic.js         Dates, report rules, grid, streaks, leaderboard
     ├── status.js        Pinned daily status report and in-place updates
     ├── i18n.js          fa / en / de texts, rules, FAQ, help and deployment notices
+    ├── release.js       Semantic app version, Persian release notes and channel version footer
     ├── schema.js        Tables are created automatically at startup (generated from schema.sql)
     ├── replace.js       "Newest answer replaces the old one" helper
     ├── backup.js        Database backup as a restorable .sql file
@@ -386,7 +387,7 @@ npx wrangler deploy
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
 | `report_drafts` | AI report drafts, translation, explanations and vocabulary preview (v2.4) |
 | `report_word_batches` | One grouped user-selected word submission per report, awaiting admin review (v2.4) |
-| `ai_support_logs` | Downloadable AI Support questions and answers with user/provider metadata (v2.4) |
+| `ai_support_logs` | Downloadable AI interactions (AI Support, report revision/translation, dictionary) with feature and user/provider metadata (v2.6) |
 | `dictionary_suggestions` | User-suggested words with fa/en/de meanings + distractors (v2) |
 | `quiz_questions` | 4-option vocabulary quizzes before report publishing (v2) |
 | `quiz_answers` | User quiz answers (correct/incorrect) (v2) |
@@ -395,6 +396,38 @@ npx wrangler deploy
 ---
 
 ## Changelog
+
+### v2.6 (deployment release drafts and complete AI conversation exports)
+- Every new Cloudflare Worker deployment creates a Persian release-note draft with the exact app version and release notes from `src/release.js`.
+- Each configured admin receives one private reminder per deployed Worker version with a button opening that release draft. Nothing is published automatically.
+- Announcement previews and channel posts include a `نسخه ربات: vX.Y` footer; release drafts are kept at the top of the announcement list.
+- Every channel announcement post/update is version-stamped.
+- Expanded downloadable AI logs to include AI Support Q&A, initial report revisions, follow-up report revisions, dictionary translations and report vocabulary translations. CSV includes interaction feature, user identity, language, provider, message and response.
+- Report-writing screens disclose that AI report drafts, revisions and translations may be stored for admin review and service quality.
+- The official public bot/channel name is **Strenger Lehrer**; the incorrect Persian transliteration is removed from bot identity prompts and announcement templates.
+
+
+### v2.6 admin panel and user-facing AI output
+- Admin landing page is reduced to Broadcast/Announcements, Inbox/Words suggested, Groups & Backup, and Settings. Limits, queue refresh, rules/text editing, FAQ/AI logs, diagnostics, dictionary and vocabulary tools live in Settings.
+- Summary and group overview share one screen with the backup action.
+- Contact Admin is shown only in Help; AI Support has no direct-contact duplicate and is available to admin accounts without learner onboarding.
+- AI-generated text is normalized to Telegram HTML, with Markdown asterisks removed. No temporary AI "Thinking" message is sent.
+- Groq/Cloudflare support prompts and the FAQ/channel context are restricted to ordinary user features. Admin-only questions receive a fixed user-safe response.
+- Release notes and public channel update drafts include only user-facing changes; admin operations, logs, backups and exports are excluded.
+- After a personal group invite is successfully used, the invite message is deleted and the user's private menu is refreshed. The announcements-channel onboarding link panel is deleted when the user confirms membership.
+
+### v2.5.1 (dictionary checklist and clean chat)
+- Replaced typed dictionary item numbers with individual selectable buttons, Select all/Deselect all, and a Write your own flow. Custom entries must appear in the report; suggested + custom entries share a strict five-word limit.
+- The dictionary prompt is edited in place as users select words. Submission creates one grouped admin inbox item per report.
+- Removed Telegram's automatic group pin-notification service message while keeping the daily status report pinned.
+- Added a D1-backed temporary-message cleanup queue. Temporary confirmations are deleted after about 30 seconds or sooner when the user starts another action; next-action errors disappear on the next action. A minute cron is the fallback.
+- Slash-command messages are deleted before command handlers respond. Original user reports, revised report content, translations, published reports, support conversations and actual broadcasts are retained.
+- Removed report loading indicators after AI processing. After publication, the feedback/character-count review summary is deleted while the original report, revised text and translation remain.
+- The previous evening's reminder is deleted at midnight Tehran. Deployment update notices are deleted when the user presses `/start`.
+- Replaced the previous backup document and its confirmation only after a new backup was successfully sent.
+- Replaced stale panels instead of leaving multiple menus in the chat. Temporary broadcast completion and simple confirmation messages are cleaned up.
+- Added an additive `message_cleanup` D1 table; existing reports, users, queues, settings and other data are preserved.
+
 
 ### v2.5.0 (conditional menu and Settings)
 - Added **Change level** to **Settings** as well as retaining the main-menu shortcut; the Settings level picker returns to Settings.
@@ -536,3 +569,10 @@ npx wrangler deploy
 - OpenRouter uses the maintained `openrouter/free` router; the old `openrouter/free` override is auto-migrated.
 - Anthropic uses `Authorization: Bearer` and API version `2026-10-21`. If the key still returns HTTP 401, replace the Cloudflare `ANTHROPIC_API_KEY` secret.
 - `/aitest` sorts working providers first with ✅, all failures and unconfigured providers at the bottom with ❌.
+
+
+## Historical announcement draft recovery (v2.6)
+- Adds two editable Persian v2.1 public-facing drafts: AI-assisted report writing/vocabulary practice, and Help/FAQ/AI Support plus localized update notices.
+- Admin-only features visible in the historical screenshot (broadcast controls, announcement management, internal approval, provider chain and data administration) are deliberately excluded from channel drafts.
+- Historical draft seeding runs once. The existing announcement table continues to retain only the latest ten drafts; old drafts are deleted rather than recreated on every menu open.
+- Each historical draft preview and publication uses its own version footer (v2.1, v2.3, v1.1–1.8, etc.), not the currently deployed version.

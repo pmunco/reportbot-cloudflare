@@ -40,9 +40,12 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS report_word_batches (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    user_id INTEGER NOT NULL,\n    username TEXT,\n    first_name TEXT,\n    chat_id INTEGER NOT NULL,\n    report_date TEXT NOT NULL,\n    report_text TEXT NOT NULL,\n    words TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending',\n    created_at INTEGER NOT NULL,\n    reviewed_at INTEGER,\n    reviewed_by INTEGER\n)",
   "CREATE INDEX IF NOT EXISTS idx_report_word_batches_status ON report_word_batches(status, id)",
   "CREATE TABLE IF NOT EXISTS ai_support_logs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    user_id INTEGER NOT NULL,\n    username TEXT,\n    first_name TEXT,\n    lang TEXT NOT NULL,\n    question TEXT NOT NULL,\n    answer TEXT NOT NULL,\n    provider TEXT,\n    created_at INTEGER NOT NULL\n)",
+  "ALTER TABLE ai_support_logs ADD COLUMN feature TEXT NOT NULL DEFAULT 'ai_support'",
   "CREATE INDEX IF NOT EXISTS idx_ai_support_logs_created ON ai_support_logs(created_at DESC)",
   "CREATE INDEX IF NOT EXISTS idx_ai_support_logs_user ON ai_support_logs(user_id, created_at DESC)",
-  "ALTER TABLE members ADD COLUMN first_name TEXT"
+  "ALTER TABLE members ADD COLUMN first_name TEXT",
+  "CREATE TABLE IF NOT EXISTS message_cleanup (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    chat_id INTEGER NOT NULL,\n    message_id INTEGER NOT NULL,\n    delete_at INTEGER NOT NULL DEFAULT 0,\n    trigger TEXT NOT NULL DEFAULT 'timer',\n    created_at INTEGER NOT NULL,\n    UNIQUE (chat_id, message_id)\n)",
+  "CREATE INDEX IF NOT EXISTS idx_message_cleanup_due ON message_cleanup(trigger, delete_at)"
 ];
 
 const initialized = new WeakMap();

@@ -21,7 +21,7 @@ const S = {
 5. Copied reports are rejected (checked against last 30 days).
 6. Your invite link is personal and valid for 1 hour. Anyone who joins without it is removed.
 7. Be respectful.
-8. Problems? Use «Contact admin» in the menu (or /support).`,
+8. Problems? Open Help and choose «Contact admin» (or use /support).`,
     de: `📜 Regeln
 
 1. In der Gruppe nur Deutsch. Persische/arabische Nachrichten werden automatisch gelöscht.
@@ -31,7 +31,7 @@ const S = {
 5. Kopierte Berichte werden abgelehnt (Prüfung gegen letzte 30 Tage).
 6. Dein Einladungslink ist persönlich und 1 Stunde gültig. Wer ohne ihn beitritt, wird entfernt.
 7. Sei respektvoll.
-8. Probleme? Nutze «Admin kontaktieren» im Menü (oder /support).`,
+8. Probleme? Öffne Help und wähle «Admin kontaktieren» (oder nutze /support).`,
     fa: `📜 قوانین
 
 ۱. در گروه فقط آلمانی بنویسید. پیام‌های فارسی/عربی به‌طور خودکار حذف می‌شوند.
@@ -41,7 +41,7 @@ const S = {
 ۵. گزارش‌های کپی‌شده رد می‌شوند (بررسی در ۳۰ روز اخیر).
 ۶. لینک دعوت شما شخصی است و فقط ۱ ساعت اعتبار دارد. هر کسی بدون آن وارد شود حذف می‌شود.
 ۷. محترمانه رفتار کنید.
-۸. مشکل دارید؟ از «تماس با ادمین» در منو استفاده کنید (یا /support).`,
+۸. مشکل دارید؟ وارد بخش Help شوید و «تماس با ادمین» را انتخاب کنید (یا /support).`,
   },
   rules_btn: {
     en: '✅ I have read and accept the rules',
@@ -141,7 +141,6 @@ const S = {
     fa: '⏳ به دلیل نداشتن گزارش حذف شده‌اید. {days} روز دیگر می‌توانید دوباره درخواست دهید.',
   },
 
-  b_support: { en: '💬 Contact admin', de: '💬 Admin kontaktieren', fa: '💬 تماس با ادمین' },
   b_cancel: { en: '✖️ Cancel', de: '✖️ Abbrechen', fa: '✖️ لغو' },
   b_reply: { en: '💬 Reply', de: '💬 Antworten', fa: '💬 پاسخ' },
   sup_ask: {
@@ -236,7 +235,7 @@ const S = {
   },
   report_no_group: { en: 'Join a group before writing a report.', de: 'Tritt zuerst einer Gruppe bei, um einen Bericht zu schreiben.', fa: 'برای نوشتن گزارش ابتدا وارد یک گروه شوید.' },
   report_already: { en: 'ℹ️ You already have a report for today.', de: 'ℹ️ Du hast heute schon einen Bericht.', fa: 'ℹ️ گزارش امروز شما قبلاً ثبت شده است.' },
-  report_ask: { en: '✍️ Send your report draft now (German, Persian, or English). I will revise it into natural German and show a preview. Nothing is posted without your confirmation.', de: '✍️ Schicke jetzt deinen Berichtsentwurf. Ich korrigiere ihn und zeige dir eine Vorschau. Ohne deine Bestätigung wird nichts veröffentlicht.', fa: '✍️ پیش‌نویس گزارش خود را ارسال کنید. من آن را اصلاح می‌کنم و پیش‌نمایش می‌دهم. بدون تأیید شما چیزی منتشر نمی‌شود.' },
+  report_ask: { en: '✍️ Send your report draft now (German, Persian, or English). I will revise it into natural German and show a preview. Nothing is posted without your confirmation.\n\nPrivacy note: your draft, AI revision and translation may be stored for admin review and service quality. Please do not include sensitive personal information.', de: '✍️ Schicke jetzt deinen Berichtsentwurf. Ich korrigiere ihn und zeige dir eine Vorschau. Ohne deine Bestätigung wird nichts veröffentlicht.\n\nDatenschutzhinweis: Dein Entwurf, die KI-Korrektur und die Übersetzung können zur Admin-Prüfung und Qualitätssicherung gespeichert werden. Bitte gib keine sensiblen persönlichen Daten ein.', fa: '✍️ پیش‌نویس گزارش خود را ارسال کنید. من آن را اصلاح می‌کنم و پیش‌نمایش می‌دهم. بدون تأیید شما چیزی منتشر نمی‌شود.\n\nنکته حریم خصوصی: متن اولیه، نسخه اصلاح‌شده هوش مصنوعی و ترجمه ممکن است برای بررسی ادمین و بهبود کیفیت ذخیره شوند. لطفاً اطلاعات شخصی و حساس وارد نکنید.' },
   report_working: { en: '🤖 Revising your report…', de: '🤖 Dein Bericht wird überarbeitet…', fa: '🤖 در حال اصلاح گزارش…' },
   report_revised_title: { en: '📝 Revised German report · tap the copy icon on the code block', de: '📝 Überarbeiteter deutscher Bericht · tippe auf das Kopiersymbol im Codeblock', fa: '📝 نسخه اصلاح‌شده آلمانی · برای کپی، روی آیکون کپیِ کادر متن بزنید' },
   report_copy_hint: { en: 'You can copy the whole report from this code block. The Revise button also reuses this version automatically.', de: 'Du kannst den ganzen Bericht über diesen Codeblock kopieren. „Überarbeiten“ verwendet diese Version automatisch weiter.', fa: 'می‌توانید کل گزارش را از همین کادر کپی کنید. دکمه «اصلاح دوباره» هم همین نسخه را خودکار استفاده می‌کند.' },
@@ -250,7 +249,8 @@ const S = {
   b_report_too_short: { en: '✏️ Add more text', de: '✏️ Text ergänzen', fa: '✏️ تکمیل متن' },
   report_words_intro: { en: '📚 Your report is posted! Here are useful words and phrases from it. Choose what you want to add to the shared dictionary:', de: '📚 Dein Bericht wurde veröffentlicht! Hier sind nützliche Wörter und Ausdrücke daraus. Wähle aus, was ins gemeinsame Wörterbuch soll:', fa: '📚 گزارشت منتشر شد! چند واژه و عبارت کاربردی از داخل گزارش را پیدا کردم. هرکدام را دوست داری به واژه‌نامه مشترک اضافه شود انتخاب کن:' },
   report_words_no_ai: { en: 'I could not find automatic suggestions this time.', de: 'Diesmal konnte ich keine automatischen Vorschläge finden.', fa: 'این بار پیشنهاد خودکاری پیدا نکردم.' },
-  report_words_instructions: { en: 'Reply with the item numbers (for example: 1,3), or type your own German word/phrase exactly as it appears in your posted report. You can submit up to 5 items. Separate them with commas or new lines.', de: 'Antworte mit den Nummern (z. B. 1,3) oder schreibe ein eigenes deutsches Wort/eine eigene Wendung genau so, wie es im veröffentlichten Bericht steht. Maximal 5 Einträge, getrennt durch Kommas oder neue Zeilen.', fa: 'شماره موارد را بفرست (مثلاً ۱،۳) یا واژه/عبارت دلخواهت را دقیقاً همان‌طور که در گزارش منتشرشده آمده بنویس. حداکثر ۵ مورد؛ موارد را با ویرگول یا خط جدید جدا کن.' },
+  report_words_instructions: { en: 'Tap the numbered buttons to select or deselect suggestions. Use “Write your own” to add German words or phrases exactly as they appear in your report. You can submit up to 5 items total.', de: 'Tippe auf die nummerierten Buttons, um Vorschläge auszuwählen oder abzuwählen. Mit „Eigene hinzufügen“ kannst du deutsche Wörter oder Wendungen ergänzen, die genau so in deinem Bericht stehen. Insgesamt höchstens 5 Einträge.', fa: 'برای انتخاب یا لغو انتخاب پیشنهادها روی دکمه‌های شماره‌دار بزن. با «نوشتن واژه دلخواه» می‌توانی واژه یا عبارت آلمانی را دقیقاً مطابق متن گزارش اضافه کنی. مجموع موارد حداکثر ۵ مورد است.' },
+  report_words_custom_prompt: { en: 'Send one or more German words/phrases exactly as they appear in your report. Separate multiple entries with commas or new lines. They count toward the same 5-item limit.', de: 'Sende ein oder mehrere deutsche Wörter/Wendungen genau so, wie sie in deinem Bericht vorkommen. Trenne mehrere Einträge durch Kommas oder neue Zeilen. Sie zählen zum selben Limit von 5 Einträgen.', fa: 'یک یا چند واژه/عبارت آلمانی را دقیقاً همان‌طور که در گزارشت آمده بفرست. موارد متعدد را با ویرگول یا خط جدید جدا کن. این موارد هم جزو سقف ۵تایی هستند.' },
   report_words_invalid: { en: 'I could not understand that selection. Send valid item numbers or German phrases from your report.', de: 'Ich konnte die Auswahl nicht verstehen. Sende gültige Nummern oder deutsche Ausdrücke aus deinem Bericht.', fa: 'انتخاب را متوجه نشدم. لطفاً شماره‌های معتبر یا عبارت‌های آلمانی که داخل گزارشت هستند بفرست.' },
   report_words_must_be_in_report: { en: '“{phrase}” was not found in your posted report. Custom words must appear in the report exactly.', de: '„{phrase}“ wurde in deinem veröffentlichten Bericht nicht gefunden. Eigene Wörter müssen genau darin vorkommen.', fa: 'عبارت «{phrase}» در گزارش منتشرشده پیدا نشد. واژه یا عبارت دلخواه باید دقیقاً داخل گزارش باشد.' },
   report_words_max: { en: 'You can suggest up to 5 words or phrases per report. Please send no more than 5.', de: 'Du kannst pro Bericht höchstens 5 Wörter oder Ausdrücke vorschlagen.', fa: 'برای هر گزارش حداکثر ۵ واژه یا عبارت می‌توانی پیشنهاد بدهی.' },
@@ -292,14 +292,13 @@ const S = {
   quiz_correct_short: { en: 'Correct!', de: 'Richtig!', fa: 'درست!' },
   quiz_wrong_short: { en: 'Not quite', de: 'Nicht ganz', fa: 'نادرست' },
   quiz_expired: { en: 'This question is no longer active.', de: 'Diese Frage ist nicht mehr aktiv.', fa: 'این پرسش دیگر فعال نیست.' },
-  dictionary_usage: { en: 'Use /dictionary Haus, or reply to a message with /dictionary.', de: 'Nutze /dictionary Haus oder antworte auf eine Nachricht mit /dictionary.', fa: 'از /dictionary Haus استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید.' },
+  dictionary_usage: { en: 'Use /dictionary Haus, or reply to a message with /dictionary. Your word and AI translation may be stored for admin review.', de: 'Nutze /dictionary Haus oder antworte auf eine Nachricht mit /dictionary. Dein Wort und die KI-Übersetzung können zur Admin-Prüfung gespeichert werden.', fa: 'از /dictionary Haus استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید. واژه و ترجمه هوش مصنوعی ممکن است برای بررسی ادمین ذخیره شوند.' },
 
   // FAQ/Support/AI (v2.1)
   b_faq: { en: '❓ FAQ', de: '❓ FAQ', fa: '❓ پرسش‌های متداول' },
   b_leave_queue: { en: '❌ Leave queue', de: '❌ Warteschlange verlassen', fa: '❌ خروج از صف' },
   b_resend: { en: '🔁 Send link again', de: '🔁 Link erneut senden', fa: '🔁 ارسال دوباره لینک' },
   b_cancel_invite: { en: '❌ Cancel link', de: '❌ Link verwerfen', fa: '❌ لغو لینک' },
-  b_support: { en: '💬 Contact admin', de: '💬 Admin kontaktieren', fa: '💬 تماس با ادمین' },
   b_ai_support: { en: '🤖 AI Support', de: '🤖 KI-Support', fa: '🤖 پشتیبانی هوشمند' },
   faq_title: { en: '❓ Frequently Asked Questions', de: '❓ Häufige Fragen', fa: '❓ پرسش‌های متداول' },
   faq_empty: { en: 'No FAQ entries yet.', de: 'Noch keine FAQ-Einträge.', fa: 'هنوز پرسش‌های متداول ثبت نشده.' },
@@ -307,9 +306,8 @@ const S = {
   channel_messages_empty: { en: 'No channel messages yet.', de: 'Noch keine Kanal-Nachrichten.', fa: 'هنوز پیامی در کانال ثبت نشده.' },
   ai_support_title: { en: '🤖 AI Support Chat', de: '🤖 KI-Support-Chat', fa: '🤖 چت پشتیبانی هوشمند' },
   ai_support_prompt: { en: 'Ask me anything about the bot, German learning, reports, quizzes, or themes! Questions and answers are saved for admin review and support improvements.', de: 'Frag mich alles über den Bot, Deutschlernen, Berichte, Quizze oder Themen! Fragen und Antworten werden für die Admin-Prüfung und zur Verbesserung des Supports gespeichert.', fa: 'هر سوالی درباره ربات، یادگیری آلمانی، گزارش‌ها، کویزها یا تم‌ها داری بپرس! پرسش‌ها و پاسخ‌ها برای بررسی ادمین و بهتر شدن پشتیبانی ذخیره می‌شوند.' },
-  ai_support_typing: { en: '🤖 Thinking...', de: '🤖 Denke nach...', fa: '🤖 در حال تفکر...' },
-  ai_support_error: { en: '⚠️ AI temporarily unavailable. Try again or contact admin.', de: '⚠️ KI vorübergehend nicht erreichbar. Erneut versuchen oder Admin kontaktieren.', fa: '⚠️ هوش مصنوعی موقتاً در دسترس نیست. دوباره تلاش کنید یا با ادمین تماس بگیرید.' },
-  ai_banned: { en: '🚫 You have been banned from AI support for policy violation. Contact admin if this is a mistake.', de: '🚫 Du wurdest wegen Regelverstoß vom KI-Support ausgeschlossen. Bei Fehlern Admin kontaktieren.', fa: '🚫 شما به دلیل نقض قوانین از پشتیبانی هوشمند محروم شده‌اید. در صورت اشتباه با ادمین تماس بگیرید.' },
+  ai_support_error: { en: '⚠️ AI Support is temporarily unavailable. Please try again later or return to Help.', de: '⚠️ Der KI-Support ist vorübergehend nicht erreichbar. Bitte versuche es später erneut oder gehe zurück zu Hilfe.', fa: '⚠️ پشتیبانی هوشمند موقتاً در دسترس نیست. لطفاً بعداً دوباره تلاش کنید یا به بخش Help برگردید.' },
+  ai_banned: { en: '🚫 AI Support is currently unavailable for this account. If you think this is a mistake, please check the Help section.', de: '🚫 Der KI-Support ist für dieses Konto derzeit nicht verfügbar. Wenn du einen Fehler vermutest, schau bitte im Hilfe-Bereich nach.', fa: '🚫 در حال حاضر دسترسی این حساب به پشتیبانی هوشمند فعال نیست. اگر فکر می‌کنید اشتباهی رخ داده، بخش راهنما را ببینید.' },
   ai_abuse_logged: { en: '⚠️ Your message was flagged and logged. Repeated violations will result in a ban.', de: '⚠️ Deine Nachricht wurde markiert und protokolliert. Wiederholte Verstöße führen zum Ausschluss.', fa: '⚠️ پیام شما علامت‌گذاری و ثبت شد. تکرار نقض قوانین منجر به بن شدن می‌شود.' },
   b_contact_admin: { en: '💬 Contact Admin Directly', de: '💬 Admin direkt kontaktieren', fa: '💬 تماس مستقیم با ادمین' },
   b_clear_chat: { en: '🗑 Clear Chat History', de: '🗑 Chat-Verlauf löschen', fa: '🗑 حذف تاریخچه چت' },
@@ -527,9 +525,9 @@ Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschr
     fa: '📖 راهنمای استفاده',
   },
   deployment_update: {
-    en: '🎉 The bot has been updated!\n\nTo apply the latest changes in your private chat, please send /start to the bot.',
-    de: '🎉 Der Bot wurde aktualisiert!\n\nDamit die Änderungen im privaten Chat übernommen werden, sende bitte /start an den Bot.',
-    fa: '🎉 ربات به‌روزرسانی شد!\n\nبرای فعال شدن تغییرات جدید در گفت‌وگوی خصوصی، لطفاً دستور /start را برای ربات بفرستید.',
+    en: '🎉 The bot has been updated to {version}!\n\nTo apply the latest changes in your private chat, please send /start to the bot.',
+    de: '🎉 Der Bot wurde auf {version} aktualisiert!\n\nDamit die Änderungen im privaten Chat übernommen werden, sende bitte /start an den Bot.',
+    fa: '🎉 ربات به نسخه {version} به‌روزرسانی شد!\n\nبرای فعال شدن تغییرات جدید در گفت‌وگوی خصوصی، لطفاً دستور /start را برای ربات بفرستید.',
   },
 };
 

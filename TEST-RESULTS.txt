@@ -1,33 +1,46 @@
-ReportBot v2.5.0 — Test Results
+ReportBot v2.6 — Test Results
 
 Runtime: Node.js v22.16.0
-Regression tests: 44 passed, 0 failed
-JavaScript syntax checks: 14 passed, 0 failed
-Module import smoke test: passed (index, private, learning, status)
+Regression tests: 73 passed, 0 failed
+JavaScript syntax checks: 16 passed, 0 failed
+Module import smoke test: passed (index, private, learning, seats, status)
 
 Tests use mocked AI/Telegram provider responses and a local SQLite/D1-compatible adapter.
-Temporary test-only dependency stubs are used for isolated tests; these stubs are not included
-in the release ZIP. `npm ci` installs the actual packages from package-lock.json.
+Temporary test-only dependency stubs are used only where needed for isolated tests; they are not
+included in the release ZIP. `npm ci` installs the actual packages from package-lock.json.
 
-New v2.5.0 coverage:
-- Actual group members do not see Queue position.
-- Users in the waiting queue see Queue position but not Write report, My streak, or Leaderboard.
-- Users without a group or queue retain Choose level and Queue position.
-- Change level appears in Settings as well as the main menu.
-- The Change level picker returns to the screen from which it was opened.
+New v2.6 coverage:
+- Every Worker Version Metadata ID creates one versioned Persian release draft.
+- Each configured admin receives one private reminder with a direct review-draft callback.
+- Repeated cron ticks do not duplicate the admin reminder for the same Worker version.
+- Channel announcement footer includes the current semantic version and replaces an old footer.
+- Existing D1 databases gain the `ai_support_logs.feature` column additively; old records default to `ai_support`.
+- Downloadable AI conversation records distinguish AI Support, report revisions/follow-ups, report translation retries, dictionary translations and report vocabulary translations.
+- Admin CSV export includes feature, timestamp, user identity, language, provider, question/message and answer/response.
+- Report and dictionary flows disclose relevant AI logging to users.
+- Admin panel row order, Settings routing and combined Groups & Backup view.
+- Admin AI Support access, Help-only Contact Admin button and no temporary Thinking message.
+- Telegram HTML formatting without Markdown asterisks, public-context filtering and admin-feature refusals.
+- Public-only channel release notes, invitation-message cleanup and private-menu reopening.
+- Two missing Persian v2.1 public-facing announcement drafts are seeded once; historical posts use their own version footers.
+- The announcement manager retains only the latest ten drafts and permanently removes older entries without recreating them on every menu open.
+- Official Strenger Lehrer brand is used in bot prompts, release drafts and admin deployment reminders; incorrect Persian transliteration is absent.
 
-Previously verified v2.4.1 coverage retained:
-- Main menu prioritizes Write report for active group members.
-- Settings contains reminder and language controls; language selection returns to Settings.
-- Report start shows the current theme and prompt together.
-- Mandatory announcements-channel onboarding is bilingual in English and Persian.
-- Revised German report + translation, latest-revision reuse, copyable preformatted output, and pre-confirmation character validation.
-- Clickable report attribution, message-ID-based flag/invalidate lookup, and live pinned daily status updates after reports/excuses.
-- User-selected vocabulary, grouped admin review and dictionary insertion.
-- AI Support Q&A persistence and CSV export.
-- Additive D1 schema migrations, member display names, and backup coverage.
+Previously verified v2.5.1 coverage retained:
+- Dictionary checklist buttons, Select all/Deselect all, custom phrases and strict five-item limit.
+- Temporary message cleanup, command deletion, reminder cleanup and deployment notice cleanup.
+- Pinned daily-status notification cleanup while preserving the actual pinned status.
+- Original report, revised report and translation preservation; review-summary cleanup after publication.
+- Backup rotation, broadcast cleanup, group broadcast and everyone broadcast exclusion.
+- AI provider failover, diagnostics, report revision and translation.
+- Group/member queue visibility and Settings navigation.
+- Main menu, bilingual channel onboarding and today's theme in report start.
+- Clickable report attribution, daily pinned status refresh, excuses and invalidation.
+- Grouped dictionary submissions, admin review, vocabulary quizzes and AI Support Q&A logging/export.
+- Additive D1 schema migrations, member display names, backup coverage and deployment notices.
 
 Not verified:
 - Live Cloudflare deployment or remote D1 migration.
 - Actual Telegram bot permissions and client-specific button rendering.
 - Live AI credentials, provider availability, and real Telegram document delivery.
+- The first scheduled minute after deployment in the production Worker; verify the admin reminder arrives.

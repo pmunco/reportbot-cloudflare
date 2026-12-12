@@ -8,8 +8,12 @@ import * as seats from '../src/seats.js';
 import { ensureSchema } from '../src/schema.js';
 import * as logic from '../src/logic.js';
 import { getMainMenuVisibility } from '../src/private.js';
+import { APP_VERSION, RELEASE_NOTES, announcementVersion, withVersionFooter } from '../src/release.js';
 import { buildDailyStatusText, refreshDailyStatus } from '../src/status.js';
-import { normalizeWordSelectionInput } from '../src/learning.js';
+import {
+  normalizeWordSelectionInput, toggleSuggestedWord, toggleAllSuggestedWords, addCustomReportWords,
+} from '../src/learning.js';
+import { cleanupChatMessages, cleanupDueMessages } from '../src/message-cleanup.js';
 
 const openAI = text => Response.json({ choices: [{ message: { content: text } }] });
 const mockFetch = async (fn, body) => {
@@ -256,7 +260,7 @@ test('announcement draft generation is Groq-first and returns Telegram HTML', as
     assert.equal(body.response_format.type, 'json_object');
     assert.match(body.messages[0].content, /Telegram HTML/);
     return openAI(JSON.stringify({
-      drafts: [{ slug: 'intro', text: '**سلام!**\n- به استراوژه خوش آمدید' }]
+      drafts: [{ slug: 'intro', text: '**سلام!**\n- به Strenger Lehrer خوش آمدید' }]
     }));
   }, async () => {
     const result = await ai.generateAnnouncementDrafts(
@@ -264,7 +268,7 @@ test('announcement draft generation is Groq-first and returns Telegram HTML', as
       [{ slug: 'intro', title: 'Intro', source: 'Welcome users.' }]
     );
     assert.equal(result.provider, 'groq');
-    assert.equal(result.drafts[0].text, '<b>سلام!</b>\n• به استراوژه خوش آمدید');
+    assert.equal(result.drafts[0].text, '<b>سلام!</b>\n• به Strenger Lehrer خوش آمدید');
   });
 });
 
@@ -340,16 +344,113 @@ test('each Worker version queues a one-time deployment notice in each user langu
     const env = { DB: D, CF_VERSION_METADATA: { id: 'version-2026-12-12' } };
     await seats.deliveryTick(bot, env);
     assert.deepEqual(delivered.map(x => x.chatId), [11, 22, 33]);
-    assert.match(delivered[0].text, /ربات به‌روزرسانی شد/);
+    assert.match(delivered[0].text, /ربات به نسخه v2\.6 به‌روزرسانی شد/);
     assert.match(delivered[0].text, /\/start/);
-    assert.match(delivered[1].text, /bot has been updated/);
-    assert.match(delivered[2].text, /Bot wurde aktualisiert/);
+    assert.match(delivered[1].text, /bot has been updated to v2\.6/);
+    assert.match(delivered[2].text, /Bot wurde auf v2\.6 aktualisiert/);
     const notice = await db.getDeploymentNotice(D, 'version-2026-12-12');
     assert.equal(notice.status, 'done');
     // A second cron tick for the same Worker version must not send duplicate notices.
     await seats.deliveryTick(bot, env);
     assert.equal(delivered.length, 3);
   } finally { D.close(); }
+});
+
+test('v2.6 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const delivered = [];
+    const bot = { api: { sendMessage: async (chatId, text, extra = {}) => {
+      delivered.push({ chatId, text, extra });
+      return { message_id: 7000 + delivered.length };
+    } } };
+    const env = { DB: D, ADMIN_ID: '99', CF_VERSION_METADATA: { id: 'worker-version-v2-6' } };
+    await seats.deliveryTick(bot, env);
+    const reminder = delivered.find(x => x.chatId === 99);
+    assert.ok(reminder, 'admin receives a private release reminder');
+    assert.match(reminder.text, /Strenger Lehrer v2\.6 deployed/);
+    assert.match(reminder.text, /not been published automatically/);
+    const drafts = await db.listAnnouncementDrafts(D, 10);
+    const draft = drafts.find(x => x.slug === 'release-worker-version-v2-6');
+    assert.ok(draft, 'deployment creates an editable release draft');
+    assert.match(draft.title, /v2\.6/);
+    assert.match(draft.text, /نسخه ربات: v2\.6/);
+    assert.match(draft.text, /Strenger Lehrer/);
+    assert.match(draft.text, /انتخاب واژگان پیشنهادی/);
+    assert.doesNotMatch(draft.text, /پنل ادمین|گزارش مکالمات|CSV|بکاپ|لاگ مدیریتی/i);
+    const button = reminder.extra.reply_markup.inline_keyboard[0][0];
+    assert.equal(button.callback_data, `a:annopen:${draft.id}`);
+    await seats.deliveryTick(bot, env);
+    assert.equal(delivered.filter(x => x.chatId === 99).length, 1, 'same Worker version does not duplicate admin reminder');
+  } finally { D.close(); }
+});
+
+test('v2.6 channel announcement footer always stamps the current version without duplicating old footer', () => {
+  const first = withVersionFooter('<b>سلام!</b>', '2.6');
+  assert.match(first, /نسخه ربات: v2\.6/);
+  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.6');
+  assert.equal((second.match(/نسخه ربات:/g) || []).length, 1);
+  assert.match(second, /نسخه ربات: v2\.6/);
+  assert.equal(APP_VERSION, '2.6');
+});
+
+test('v2.6 AI conversation logs distinguish AI Support, report revisions and dictionary exchanges', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.addAiSupportLog(D, { user_id: 11, lang: 'fa', question: 'سوال پشتیبانی', answer: 'پاسخ', feature: 'ai_support' });
+    await db.addAiSupportLog(D, { user_id: 11, lang: 'fa', question: 'گزارش اولیه', answer: 'گزارش اصلاح‌شده', feature: 'report_revision' });
+    await db.addAiSupportLog(D, { user_id: 22, lang: 'en', question: '/dictionary Erfahrung', answer: 'Experience', feature: 'dictionary' });
+    await db.addAiSupportLog(D, { user_id: 11, lang: 'fa', question: 'Translate report', answer: 'ترجمه', feature: 'report_translation' });
+    const rows = await db.getAiSupportLogs(D, 100);
+    assert.deepEqual(new Set(rows.map(x => x.feature)), new Set(['ai_support', 'report_revision', 'dictionary', 'report_translation']));
+    assert.ok(rows.some(x => x.question === 'گزارش اولیه' && x.answer === 'گزارش اصلاح‌شده'));
+  } finally { D.close(); }
+});
+
+test('v2.6 adds the chatbot log feature column to an existing D1 database without resetting it', async () => {
+  const D = sqliteD1();
+  try {
+    await D.prepare(`CREATE TABLE ai_support_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, username TEXT,
+      first_name TEXT, lang TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL,
+      provider TEXT, created_at INTEGER NOT NULL
+    )`).run();
+    await D.prepare(`INSERT INTO ai_support_logs (user_id, lang, question, answer, created_at)
+      VALUES (7, 'en', 'old question', 'old answer', 1)`).run();
+    await ensureSchema(D);
+    const columns = (await D.prepare('PRAGMA table_info(ai_support_logs)').all()).results;
+    assert.ok(columns.some(column => column.name === 'feature'));
+    const old = await D.prepare('SELECT feature FROM ai_support_logs WHERE user_id = 7').first();
+    assert.equal(old.feature, 'ai_support');
+    await db.addAiSupportLog(D, { user_id: 8, lang: 'de', question: 'Neue Frage', answer: 'Neue Antwort', feature: 'report_revision' });
+    assert.equal((await db.getAiSupportLogs(D, 10))[0].feature, 'report_revision');
+  } finally { D.close(); }
+});
+
+test('v2.6 report revisions and dictionary translations are included in the downloadable audit trail', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  assert.match(learning, /feature: preserveOriginal \? 'report_revision_followup' : 'report_revision'/);
+  assert.match(learning, /feature: 'dictionary'/);
+  assert.match(learning, /feature: 'report_translation'/);
+  assert.match(learning, /feature: 'report_vocabulary'/);
+  assert.match(privateSource, /Download Chatbot Logs \(CSV\)/);
+  assert.match(privateSource, /feature.*question.*answer/s);
+  assert.match(i18n, /Privacy note: your draft, AI revision and translation may be stored/);
+  assert.match(i18n, /متن اولیه، نسخه اصلاح‌شده هوش مصنوعی و ترجمه ممکن است/);
+});
+
+test('v2.6 announcement preview and publishing both apply the version footer', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /const channelText = withVersionFooter\(publicAnnouncementBody\(draft\.text\), announcementVersion\(draft\)\)/);
+  assert.match(source, /const publicBody = publicAnnouncementBody\(draft\.text\)/);
+  assert.match(source, /if \(!publicBody\)/);
+  assert.match(source, /ai\.postToChannel\(bot, env, channelText\)/);
+  assert.match(source, /editMessageText\(ANNOUNCE_CHANNEL, draft\.channel_message_id, html/);
+  assert.match(source, /leftRelease !== rightRelease/);
 });
 
 test('main menu source no longer registers the AI prompt or initial-post action', async () => {
@@ -515,7 +616,7 @@ test('report workflow reuses the latest revision, attributes group posts, and no
   const learning = await fs.readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
   assert.match(learning, /revise\(ctx, user, lang, draft\.revised, text, true\)/);
   assert.match(learning, /Report by <a href="tg:\/\/user\?id=/);
-  assert.match(learning, /<pre>\$\{escHtml\(draft\.revised\)\}<\/pre>/);
+  assert.match(learning, /ai\.toTelegramHtml\(draft\.revised\)/);
   assert.match(learning, /length >= limit && translationReady/);
   assert.match(learning, /if \(lang !== 'de' && !String\(draft\.translation/);
   assert.match(learning, /bot\.callbackQuery\('r:translate'/);
@@ -527,7 +628,9 @@ test('AI Support logs are exported through an admin-only CSV action', async () =
   const fs = await import('node:fs/promises');
   const source = await fs.readFile(new URL('../src/private.js', import.meta.url), 'utf8');
   assert.match(source, /db\.addAiSupportLog/);
-  assert.match(source, /Download AI Q&A Logs/);
+  assert.match(source, /Download Chatbot Logs \(CSV\)/);
+  assert.match(source, /row\.feature \|\| 'ai_support'/);
+  assert.match(source, /reportbot-chatbot-conversations-/);
   assert.match(source, /new InputFile\(bytes,/);
 });
 
@@ -593,7 +696,8 @@ test('v2.4.1 report start shows the current theme and prompt together', async ()
   assert.match(start[1], /db\.getTheme/);
   assert.match(start[1], /'theme_current'/);
   assert.match(start[1], /'report_ask'/);
-  assert.match(start[1], /const prompt = `\$\{themeText\}\\n\\n\$\{t\(lang, 'report_ask'\)\}`/);
+  assert.match(start[1], /const prompt = ai\.toTelegramHtml\(`\$\{themeText\}\\n\\n\$\{t\(lang, 'report_ask'\)\}`\)/);
+  assert.match(start[1], /parse_mode: 'HTML'/);
 });
 
 test('v2.4.1 mandatory channel onboarding is bilingual in English and Persian', async () => {
@@ -645,4 +749,326 @@ test('v2.5 Change level is in Settings and its picker returns to Settings', asyn
   assert.ok(menu, 'main menu builder exists');
   assert.match(menu[1], /visibility\.showChangeLevel/);
   assert.match(menu[1], /'b_change'\), 'chg'/);
+});
+
+
+test('v2.5.1 dictionary suggestions use button state with a strict five-word total', () => {
+  const state = {
+    report_text: 'Ich möchte mich entscheiden und auf jeden Fall mehr lernen.',
+    vocabulary: [
+      { german: 'mich entscheiden' },
+      { german: 'auf jeden Fall' },
+      { german: 'mehr lernen' },
+    ],
+    selected: [],
+    custom: [],
+  };
+  const one = toggleSuggestedWord(state, 0);
+  assert.deepEqual(one.selected, [0]);
+  const all = toggleAllSuggestedWords(one);
+  assert.deepEqual(all.selected, [0, 1, 2]);
+  const deselected = toggleAllSuggestedWords(all);
+  assert.deepEqual(deselected.selected, []);
+  const partlyCustom = { ...state, custom: ['mich entscheiden', 'auf jeden Fall'], selected: [] };
+  const allRemaining = toggleAllSuggestedWords(partlyCustom);
+  assert.deepEqual(allRemaining.selected, [0, 1, 2]);
+  assert.deepEqual(toggleAllSuggestedWords(allRemaining).selected, []);
+  const custom = addCustomReportWords({ ...state, selected: [0] }, ['auf jeden Fall', 'mehr lernen']);
+  assert.equal(custom.ok, true);
+  assert.deepEqual(custom.state.custom, ['auf jeden Fall', 'mehr lernen']);
+  assert.equal(custom.state.selected.length + custom.state.custom.length, 3);
+});
+
+test('v2.5.1 custom dictionary words must occur in the report and cannot exceed five total', () => {
+  const state = {
+    report_text: 'Ich lerne Deutsch und arbeite jeden Tag. Morgen gehe ich spazieren und koche am Abend.',
+    vocabulary: [{ german: 'Deutsch' }, { german: 'jeden Tag' }],
+    selected: [0, 1],
+    custom: ['arbeite'],
+  };
+  const invalid = addCustomReportWords(state, ['nicht vorhanden']);
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.reason, 'not_in_report');
+  const overLimit = addCustomReportWords(state, ['Morgen gehe ich', 'spazieren', 'am Abend']);
+  assert.equal(overLimit.ok, false);
+  assert.equal(overLimit.reason, 'max');
+});
+
+test('v2.5.1 report-word prompt is callback-button driven, not number-text driven', async () => {
+  const source = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  assert.match(source, /r:words:toggle:/);
+  assert.match(source, /r:words:all/);
+  assert.match(source, /r:words:custom/);
+  assert.match(source, /r:words:submit/);
+  assert.match(source, /state\.awaiting_custom/);
+  assert.doesNotMatch(source, /acceptWordSelection/);
+  const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  assert.match(i18n, /Tap the numbered buttons/);
+  assert.match(i18n, /Tap the numbered buttons[\s\S]*?دکمه‌های شماره‌دار/);
+});
+
+test('v2.5.1 temporary message queue stores timers and next-action cleanup separately', async () => {
+  const DB = sqliteD1();
+  await ensureSchema(DB);
+  await db.scheduleMessageDeletion(DB, -1001, 21, 200, 'timer');
+  await db.scheduleMessageDeletion(DB, -1001, 22, 0, 'next_action');
+  const deleted = [];
+  const bot = { api: { deleteMessage: async (chatId, messageId) => { deleted.push([chatId, messageId]); return true; } } };
+  assert.equal(await cleanupChatMessages(bot, DB, -1001, true, 199), 2);
+  assert.deepEqual(deleted, [[-1001, 21], [-1001, 22]]);
+  // A new action also clears temporary confirmations before their 30-second fallback timer.
+  await db.scheduleMessageDeletion(DB, -1001, 23, 230, 'timer');
+  assert.equal(await cleanupChatMessages(bot, DB, -1001, true, 199), 1);
+  assert.deepEqual(deleted, [[-1001, 21], [-1001, 22], [-1001, 23]]);
+  await db.scheduleMessageDeletion(DB, -1002, 24, 200, 'timer');
+  assert.equal(await cleanupDueMessages(bot, DB, 199), 0);
+  assert.equal(await cleanupDueMessages(bot, DB, 200), 1);
+  assert.deepEqual(deleted, [[-1001, 21], [-1001, 22], [-1001, 23], [-1002, 24]]);
+  DB.close();
+});
+
+test('v2.5.1 pinned-message service notifications are deleted while the pinned status remains', async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.match(source, /bot\.on\('message:pinned_message', async \(ctx\) => \{/);
+  assert.match(source, /daily_status_ids/);
+  assert.match(source, /if \(dailyIds\.includes\(pinnedId\)\) await ctx\.deleteMessage\(\)\.catch/);
+  const status = await readFile(new URL('../src/status.js', import.meta.url), 'utf8');
+  assert.match(status, /pinChatMessage\(chatId, ids\[0\], \{ disable_notification: true \}\)/);
+});
+
+test('v2.5.1 slash commands are deleted before their handlers respond', async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const middleware = source.match(/bot\.use\(async \(ctx, next\) => \{([\s\S]*?)\n  \}\);/);
+  assert.ok(middleware);
+  assert.ok(middleware[1].indexOf('deleteMessage(commandMessage.chatId') < middleware[1].indexOf('await next()'));
+});
+
+test('v2.5.1 reminder and deployment notice messages are removed at the intended lifecycle points', async () => {
+  const seatsSource = await readFile(new URL('../src/seats.js', import.meta.url), 'utf8');
+  assert.match(seatsSource, /export async function clearPreviousDayReminders/);
+  assert.match(seatsSource, /reminder_message_id/);
+  assert.match(seatsSource, /deployment_notice_message_id/);
+  const indexSource = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.match(indexSource, /clearPreviousDayReminders\(bot, env\)/);
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(privateSource, /deployment_notice_message_id/);
+});
+
+test('v2.5.1 report publication removes only the review summary and preserves the report content', async () => {
+  const source = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  assert.match(source, /report_preview_summary_\$\{userId\}/);
+  assert.match(source, /deleteMessage\(userId, summaryId\)/);
+  assert.match(source, /The revised report, translation and original user input remain available for comparison/);
+  assert.match(source, /if \(mode === 'revise'\) await ctx\.deleteMessage/);
+});
+
+test('v2.5.1 new backups replace the previous document only after a new backup was sent', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const backup = source.match(/async function doBackup\(ctx\) \{([\s\S]*?)\n  \}/);
+  assert.ok(backup);
+  assert.ok(backup[1].indexOf('replyWithDocument') < backup[1].indexOf('deleteMessage(ctx.chat.id, id)'));
+  assert.match(backup[1], /last_backup_messages/);
+});
+
+test('v2.5.1 broadcast completion notices are scheduled for deletion', async () => {
+  const source = await readFile(new URL('../src/seats.js', import.meta.url), 'utf8');
+  assert.equal((source.match(/scheduleMessageDeletion\(env\.DB, job\.admin_id/g) || []).length, 2);
+});
+
+
+test('v2.5.1 midnight reminder cleanup deletes stored Telegram messages and clears D1 state in batches', async () => {
+  const DB = sqliteD1();
+  await ensureSchema(DB);
+  await db.setState(DB, 1001, 'reminder_message_id', '51');
+  await db.setState(DB, 1002, 'reminder_message_id', '52');
+  const deleted = [];
+  const bot = { api: { deleteMessage: async (chatId, messageId) => { deleted.push([chatId, messageId]); return true; } } };
+  await seats.clearPreviousDayReminders(bot, { DB });
+  assert.deepEqual(deleted, [[1001, 51], [1002, 52]]);
+  assert.equal(await db.getState(DB, 1001, 'reminder_message_id'), null);
+  assert.equal(await db.getState(DB, 1002, 'reminder_message_id'), null);
+  DB.close();
+});
+
+test('v2.5.1 private screens and shared cleanup helpers are wired into the production bot', async () => {
+  const index = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(index, /registerPrivate\(bot, env, learning, helpers\)/);
+  assert.match(index, /const bot = createBot\(env, executionCtx\)/);
+  assert.match(index, /cleanupChatMessages\(bot, env\.DB, activeChatId, true\)/);
+  assert.match(privateSource, /export function registerPrivate\(bot, env, learning, helpers = \{\}\)/);
+  assert.match(privateSource, /helpers\.sendTemporary/);
+});
+
+
+test('v2.6 official Strenger Lehrer brand is used in bot prompts and release drafts', async () => {
+  const ai = await readFile(new URL('../src/ai.js', import.meta.url), 'utf8');
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const seatsSource = await readFile(new URL('../src/seats.js', import.meta.url), 'utf8');
+  const release = await readFile(new URL('../src/release.js', import.meta.url), 'utf8');
+  for (const source of [ai, privateSource, seatsSource, release]) {
+    assert.doesNotMatch(source, /\u0627\u0633\u062a\u0631\u0627\u0648\u0698\u0647/);
+  }
+  assert.match(ai, /Strenger Lehrer/);
+  assert.match(seatsSource, /Strenger Lehrer \$\{versionLabel\} deployed/);
+  assert.match(release, /APP_VERSION = '2\.6'/);
+});
+
+
+test('v2.6 admin landing panel has the exact primary row order and moves configuration into Settings', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const menuStart = source.indexOf('async function showAdminMenu');
+  const overviewStart = source.indexOf('async function showAdminOverview', menuStart);
+  const settingsStart = source.indexOf('async function showAdminSettings', overviewStart);
+  const backStart = source.indexOf('const aBack', settingsStart);
+  const menu = source.slice(menuStart, overviewStart);
+  const settings = source.slice(settingsStart, backStart);
+  const overview = source.slice(overviewStart, settingsStart);
+  assert.ok(menu.indexOf("text('📢 Broadcast'") < menu.indexOf("text('📣 Announcements'"));
+  assert.ok(menu.indexOf("text('📣 Announcements'") < menu.indexOf("text(`📥 Inbox"));
+  assert.ok(menu.indexOf("text(`📥 Inbox") < menu.indexOf("text(`📥 Words suggested"));
+  assert.doesNotMatch(menu, /a:(?:lim|miss|ref|rules|faq|bk|quiz|aitest)/);
+  for (const action of ['a:lim', 'a:miss', 'a:ref', 'a:quiz', 'a:rules', 'a:faq', 'a:aitest', 'a:texts']) {
+    assert.ok(settings.includes(action), `Settings contains ${action}`);
+  }
+  assert.match(overview, /seats\.buildSummary/);
+  assert.match(overview, /a:bk/);
+  assert.match(source, /act === 'overview' \|\| act === 'sum' \|\| act === 'grp'/);
+});
+
+test('v2.6 direct Contact Admin action exists only in Help and AI Support has no Thinking message', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  assert.equal((source.match(/b_contact_admin/g) || []).length, 1);
+  assert.match(source, /async function showHelpMenu[\s\S]*b_contact_admin/);
+  assert.doesNotMatch(source, /ai_support_typing|typingMessage|🤖 Thinking/);
+  assert.doesNotMatch(i18n, /ai_support_typing|Thinking\.\.\./);
+  assert.match(source, /ai_support_\$\{user\.user_id\}/);
+  assert.match(source, /async \(ctx, user, lang\) => \{\s*await db\.delState\(env\.DB, 0, `ai_support_/);
+});
+
+test('v2.6 admins can use AI Support without learner onboarding', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /const user = isAdmin\(ctx\.from\.id\) \? await getUser\(ctx\) : await gate\(ctx\)/);
+  assert.match(source, /const userRecord = isAdmin\(ctx\.from\.id\) \? await getUser\(ctx\) : await gate\(ctx\)/);
+  assert.match(source, /isAdmin\(user\.user_id\) \? false : await db\.isGroqBanned/);
+  assert.match(source, /ai\.filterPublicSupportContext/);
+  assert.match(source, /currentPanelId = Number\(ctx\.callbackQuery/);
+});
+
+test('v2.6 AI answers are converted to Telegram HTML without Markdown asterisks', () => {
+  const html = ai.toTelegramHtml('**Bold**\n*italic*\n* bullet\nUse `code`');
+  assert.match(html, /<b>Bold<\/b>/);
+  assert.match(html, /<i>italic<\/i>/);
+  assert.match(html, /• bullet/);
+  assert.match(html, /<code>code<\/code>/);
+  assert.doesNotMatch(html, /\*/);
+  assert.equal(ai.toTelegramHtml('<b onclick="x">Bold</b> x < 3'), '<b>Bold</b> x &lt; 3');
+});
+
+test('v2.6 AI Support filters admin-only context and refuses admin-feature questions', () => {
+  const visible = ai.filterPublicSupportContext([
+    'Users can write a daily report and receive a revision.',
+    'Admin panel: broadcast, backup and CSV logs.',
+    'Use the daily theme to practise German.',
+    'Refresh queues from admin settings.',
+    'Admin review: internal-only controls.',
+  ]);
+  assert.deepEqual(visible, [
+    'Users can write a daily report and receive a revision.',
+    'Use the daily theme to practise German.',
+  ]);
+  assert.equal(ai.isAdminOnlySupportQuestion('How do I create a database backup?'), true);
+  assert.equal(ai.isAdminOnlySupportQuestion('پنل ادمین کجاست؟'), true);
+  assert.equal(ai.isAdminOnlySupportQuestion('How can I change the minimum report length?'), true);
+  assert.equal(ai.isAdminOnlySupportQuestion('How do I write my daily report?'), false);
+});
+
+test('v2.6 channel release notes are limited to user-facing features', async () => {
+  assert.ok(RELEASE_NOTES.includes('انتخاب واژگان پیشنهادی'));
+  assert.ok(RELEASE_NOTES.includes('گزارش اولیه'));
+  assert.doesNotMatch(RELEASE_NOTES, /پنل ادمین|ارسال همگانی|بکاپ|گزارش مکالمات|CSV|کلید API|Groq|Cloudflare/i);
+  assert.match(ai.toTelegramHtml('**Update**\n* simpler chat'), /<b>Update<\/b>/);
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(privateSource, /publicAnnouncementBody/);
+  assert.match(privateSource, /if \(!publicBody\)/);
+});
+
+test('v2.6 invite link message is replaced after a new invite and removed after successful join', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.upsertUser(D, 44, 'learner', 'Learner');
+    await db.updateUser(D, 44, { lang: 'en' });
+    await db.setState(D, 44, 'group_invite_message_id', '123');
+    const events = [];
+    const bot = { api: {
+      deleteMessage: async (chatId, messageId) => { events.push(['delete', chatId, messageId]); },
+      sendMessage: async (chatId, text, extra) => {
+        events.push(['send', chatId, text, extra]);
+        return { message_id: 456 };
+      },
+    } };
+    await seats.sendInvite(bot, { DB: D }, 44, 'A2', 'https://t.me/+example');
+    assert.deepEqual(events[0], ['delete', 44, 123]);
+    assert.equal(await db.getState(D, 44, 'group_invite_message_id'), '456');
+    const indexSource = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+    assert.match(indexSource, /deleteMessage\(user\.id, inviteMessageId\)/);
+    assert.match(indexSource, /priv\.openMainMenu\(user\.id\)/);
+  } finally { D.close(); }
+});
+
+
+test('v2.6 announcement drafts include the missing public-facing Persian v2.1 history', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /slug: 'v2\.1-ai-reporting'/);
+  assert.match(source, /slug: 'v2\.1-help-updates'/);
+  assert.match(source, /announcement_history_v26_seeded/);
+  assert.match(source, /if \(!historySeeded\)/);
+  assert.match(source, /const aiMissing = missing\.filter\(x => !x\.templateOnly\)/);
+
+  const firstStart = source.indexOf("slug: 'v2.1-ai-reporting'");
+  const secondStart = source.indexOf("slug: 'v2.1-help-updates'");
+  const end = source.indexOf("slug: 'v2.3'");
+  assert.ok(firstStart >= 0 && secondStart > firstStart && end > secondStart);
+  const first = source.slice(firstStart, secondStart);
+  const second = source.slice(secondStart, end);
+  for (const publicDraft of [first, second]) {
+    assert.match(publicDraft, /templateOnly: true/);
+    assert.match(publicDraft, /fallback:/);
+  }
+  assert.match(first, /#bericht/);
+  assert.match(first, /۱۰ امتیاز/);
+  assert.match(first, /آزمون‌های چهارگزینه‌ای/);
+  assert.match(second, /FAQ/);
+  assert.match(second, /AI Support/);
+  assert.match(second, /\/start/);
+
+  // The actual channel-ready templates must not expose internal admin operations.
+  const fallbackA = first.match(/fallback: `([\s\S]*?)`,\s*\n\s*\},/);
+  const fallbackB = second.match(/fallback: `([\s\S]*?)`,\s*\n\s*\},/);
+  assert.ok(fallbackA && fallbackB);
+  for (const fallback of [fallbackA[1], fallbackB[1]]) {
+    assert.doesNotMatch(fallback, /broadcast|بکاپ|پنل ادمین|گزارش مکالمات|تأیید ادمین|مدیریت پیش‌نویس/i);
+  }
+});
+
+test('historical announcement drafts receive their own version footer, not current v2.6', () => {
+  assert.equal(announcementVersion({ slug: 'changelog-v1' }), '1.1–1.8');
+  assert.equal(announcementVersion({ slug: 'v2-intro' }), '2.0–2.1');
+  assert.equal(announcementVersion({ slug: 'v2.1-ai-reporting' }), '2.1');
+  assert.equal(announcementVersion({ slug: 'v2.1-help-updates' }), '2.1');
+  assert.equal(announcementVersion({ slug: 'v2.3' }), '2.3');
+  assert.equal(announcementVersion({ slug: 'release-worker-v2-6' }), '2.6');
+  assert.match(withVersionFooter('تغییرات نسخه ۲.۱', announcementVersion({ slug: 'v2.1-ai-reporting' })), /نسخه ربات: v2\.1/);
+  assert.match(withVersionFooter('تغییرات نسخه ۲.۳', announcementVersion({ slug: 'v2.3' })), /نسخه ربات: v2\.3/);
+});
+
+test('announcement preview and publish both use the draft historical version', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /withVersionFooter\(publicAnnouncementBody\(draft\.text\), announcementVersion\(draft\)\)/);
+  assert.match(source, /withVersionFooter\(publicBody, announcementVersion\(draft\)\)/);
+  assert.match(source, /announcement_history_v26_seeded/);
+  assert.match(source, /listAnnouncementDrafts\(env\.DB, 10\)/);
+  assert.match(source, /Older drafts are automatically removed/);
 });

@@ -1,9 +1,9 @@
-# ReportBot v2.5.0 — AI repair and deployment notes
+# ReportBot v2.6 — release drafts and chatbot conversation logging
 
 ## Upgrade your existing Cloudflare deployment
 
 1. Back up the current D1 database (for example via the existing admin `/backup` command, or Cloudflare D1 export). Keep your existing Worker name, D1 database ID and webhook URL. The ZIP preserves the uploaded configuration; do not create another database or run destructive restore commands.
-2. Extract into a clean folder and open a terminal there. Use Node.js 22.13 or newer (the regression tests use built-in SQLite).
+2. Extract into a clean folder. On Windows, double-click `deploy.cmd` in the project root for one-click install, tests, Cloudflare login check and deployment. Use Node.js 22.13 or newer. Manual alternative:
 
    ```sh
    npm ci
@@ -15,7 +15,8 @@
 3. Existing Cloudflare secrets are not bundled. If they are already set on this Worker, keep them. If required, set `BOT_TOKEN`, `ADMIN_ID`, and `WEBHOOK_SECRET` using `npx wrangler secret put NAME`. Keep the Telegram webhook's secret token consistent with the Worker. Cloudflare Workers AI is now bound in `wrangler.toml`; a separate AI key is not needed for this provider, but inference depends on your Cloudflare account's access and limits.
 4. Optionally add an external provider, e.g. `npx wrangler secret put GROQ_API_KEY`. Other existing provider keys are supported: `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DAHL_API_KEY`, `TOKENROUTER_API_KEY`, `TOKENHARBOR_API_KEY`. Model overrides are `ANTHROPIC_MODEL`, `NVIDIA_MODEL`, `GEMINI_MODEL`, etc.; the native override is `CLOUDFLARE_MODEL`. These overrides take precedence over the new defaults. Known retired v2 overrides for NVIDIA and OpenRouter are automatically migrated in this version. Other overrides remain respected. In Cloudflare Workers → Settings → Variables and Secrets, use `NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, `OPENROUTER_MODEL=openrouter/free`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and `CLOUDFLARE_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast` if you want to set them explicitly.
 5. Send `/aitest` to the bot in private from an authorized admin account, or select **Admin panel → AI connection test**. This sends a harmless JSON prompt to each configured provider. Verified providers are listed first with ✅; all failed and unconfigured providers appear at the bottom with ❌. Check both JSON and text workflows manually after deployment.
-6. If old `AI_PROVIDER_ORDER` or `AI_FAQ_PROVIDER_ORDER` variables are set, those explicit lists still take precedence over the new defaults. The default report/translation order now starts with the verified Groq connection, then Cloudflare, followed by the optional providers. If you have an explicit old order configured, update it to `groq,cloudflare,anthropic,nvidia,gemini,openrouter` or remove the override. Only list providers you trust to process learner data. Unconfigured providers are skipped.
+6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.6` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
+7. If old `AI_PROVIDER_ORDER` or `AI_FAQ_PROVIDER_ORDER` variables are set, those explicit lists still take precedence over the new defaults. The default report/translation order now starts with the verified Groq connection, then Cloudflare, followed by the optional providers. If you have an explicit old order configured, update it to `groq,cloudflare,anthropic,nvidia,gemini,openrouter` or remove the override. Only list providers you trust to process learner data. Unconfigured providers are skipped.
 
 ## Fixed
 
@@ -32,7 +33,7 @@
 
 ## Verification
 
-Local Node 22 tests: 40/40 pass. All 14 source, script and test modules pass `node --check`. Tests use mocked AI/Telegram responses and a SQLite adapter; the delivery-queue unit tests use temporary import stubs for external modules that are not invoked by those tests. Live API credentials, Telegram permissions, a full dependency installation and a real Wrangler deployment were not verified in this environment. The uploaded `.dev.vars`, local `.wrangler` data, `node_modules` and `.git` history are deliberately excluded; existing remote secrets and production D1 data are not changed by this archive.
+Previous v2.5.0 local Node 22 tests: 40/40 pass. v2.5.1 verification is recorded below. Tests use mocked AI/Telegram responses and a SQLite adapter; the delivery-queue unit tests use temporary import stubs for external modules that are not invoked by those tests. Live API credentials, Telegram permissions, a full dependency installation and a real Wrangler deployment were not verified in this environment. The uploaded `.dev.vars`, local `.wrangler` data, `node_modules` and `.git` history are deliberately excluded; existing remote secrets and production D1 data are not changed by this archive.
 
 ## Remaining account-side actions
 
@@ -118,3 +119,68 @@ Official references: https://developers.cloudflare.com/workers-ai/configuration/
 - Report writing and group statistics are shown only to users who are actual group members and are not waiting in the queue.
 - Users without a group or queue retain **Choose level** and **Queue position**.
 - No database schema changes are required.
+
+
+## v2.5.1 — dictionary checklist and clean chat
+
+- Dictionary suggestions now use callback buttons for each of up to five AI suggestions. Select all toggles to Deselect all. Write your own allows one or more custom German entries, validated against the published report. The combined total is capped at five.
+- Selection changes edit one prompt message; users no longer type `all` or item numbers. Submissions still reach the admins as one grouped report-word batch.
+- Telegram `pinned_message` service notifications are deleted only when they refer to the bot's own daily status message; other members' and admins' pin notifications remain. The actual daily status message stays pinned and is edited/replaced as before. The bot must retain its group admin `Delete messages` permission.
+- Temporary bot messages are tracked in the new additive D1 `message_cleanup` table. They are deleted after roughly 30 seconds, and all tracked temporary messages in that chat are removed when a new action begins. A one-minute cron handles timer fallbacks if the Worker timer does not complete.
+- Slash-command messages are deleted before their handlers respond. Report draft input is intentionally preserved as the original for comparison. Revision instructions and custom dictionary input are removed after processing.
+- AI loading/typing messages are deleted as soon as the result is ready. The post-publication review/feedback/character-count summary is removed; the original report, revised text, translation and group-published report remain.
+- Daily reminders are stored by message ID and removed at 00:00 Tehran. Deployment notices are stored by message ID and removed when the user presses `/start`.
+- The last backup file and its confirmation are deleted only after a replacement backup has been sent successfully.
+- Main private/admin screens now replace stale panels; temporary confirmation and broadcast-completion notices are removed after their short lifetime or on the next action.
+- No existing tables or columns are dropped. `message_cleanup` is created automatically by the existing startup migration.
+
+### v2.5.1 verification
+- Regression tests: 56/56 passed.
+- JavaScript syntax checks: 15/15 passed.
+- Module import smoke test: passed.
+- ZIP excludes `.dev.vars`, `.env*`, `node_modules`, `.wrangler` and `.git`.
+- Live Cloudflare deployment, Telegram deletion permissions and real Telegram UI behavior still require verification on the production bot.
+
+
+## v2.6 — deployment release workflow and chatbot logs
+
+- `src/release.js` is the release metadata source of truth. `APP_VERSION` must match `package.json`; `RELEASE_NOTES` contains the Persian changelog used for the next deployment draft.
+- On each new Cloudflare Worker Version Metadata ID, the minute scheduler creates one editable release draft (`release-<worker-version-id>`) and sends each configured admin one private reminder with a direct **Review release draft** button.
+- The release draft is not published automatically. Admin reviews/edits it and explicitly presses **Post**. The reminder is idempotent per admin and Worker version.
+- The announcement preview shows the same version footer that will be posted. Every channel post/update is stamped with `📦 نسخه ربات: vX.Y`.
+- Release-generated drafts are sorted above legacy announcement drafts so the newest release draft is immediately visible.
+- User deployment notices now include the semantic app version and still ask users to send `/start` to refresh their private menu.
+- The existing `ai_support_logs` table gains an additive `feature` column. Existing rows migrate as `ai_support`; new records include AI Support Q&A, initial/follow-up report revisions, `/dictionary` translations, manual report translation retries and selected report vocabulary translations.
+- Admin panel → FAQ/AI Logs → **Download Chatbot Logs (CSV)** exports feature, timestamp, user name/ID, username, language, provider, user message and bot response.
+- Report-writing screens disclose that report drafts, AI revisions and translations may be stored for admin review and service quality. AI Support already discloses Q&A logging.
+- The logging/export is limited to AI interactions. It does not record ordinary menu clicks, group conversation messages, or human-admin replies.
+- D1 migration is additive: `ALTER TABLE ai_support_logs ADD COLUMN feature TEXT NOT NULL DEFAULT 'ai_support'`. No database reset is required.
+
+
+### v2.6 release identity correction
+- Public app version is `2.6` (npm package version `2.6.0`).
+- The deployment admin reminder, release draft heading, AI announcement prompt and announcement fallback templates use the official name **Strenger Lehrer**.
+- Removed the incorrect Persian name from current bot identity and announcement source strings.
+- Every channel announcement continues to receive the `v2.6` version footer.
+
+
+### v2.6 admin panel, AI output and public-content boundary
+- Reorganized the admin landing page into the requested four primary actions in two rows, followed by a combined Groups & Backup screen and a Settings screen.
+- Moved limits, queue refresh, editing, rules, FAQ/AI logs, provider diagnostics, dictionary, vocabulary and group operations into Settings; removed duplicate Rules/FAQ placeholders from the text editor.
+- Merged Summary and Groups into one overview screen with backup.
+- Direct Contact Admin now appears only in Help. AI Support works for admin accounts without learner onboarding and exits cleanly when returning to Help.
+- Removed the AI Support "Thinking..." chat message. AI-generated report, translation, vocabulary, theme, support and announcement output is normalized to Telegram HTML with Markdown asterisks removed.
+- Added deterministic filtering/refusal for admin-only support questions. Groq/Cloudflare receive only public FAQ, channel and chat-history context; the FAQ screen also hides admin-only entries and channel posts.
+- Public release notes and announcement-generation prompts now exclude admin-only changes, internal tools, backups, logs, exports and provider details.
+- Personal group invitation messages are replaced on re-invite and deleted after successful joining; the private menu is reopened. The announcements-channel onboarding link panel is deleted on membership confirmation.
+- All existing D1 tables remain in place; invite-message tracking uses the existing bot state store and requires no migration.
+
+
+## v2.6 historical Persian announcement recovery
+- Added two editable, unpublished Persian v2.1 drafts based on the user's screenshot.
+- Draft 1 covers direct AI-assisted report writing, preview/edit/confirm before group submission, error explanations, vocabulary suggestions, four-option vocabulary quizzes and the daily-theme bonus.
+- Draft 2 covers moving FAQ and AI Support into Help and localized deployment notices with `/start` refresh instructions.
+- Admin-only details from the screenshot (broadcasting, draft management, internal approval, provider chain, data management) are not included in public channel drafts.
+- A one-time D1 state marker prevents old historical drafts from being recreated after they age out of the latest-ten window.
+- Announcement previews and channel posts now use the historical draft's version in the footer.
+- No D1 schema migration is required.
