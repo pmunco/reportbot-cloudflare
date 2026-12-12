@@ -21,9 +21,9 @@ export const adminIds = (env) =>
   (String(env.ADMIN_ID ?? '').match(/-?\d+/g) || []).map(Number).filter(Number.isFinite);
 export const isAdminId = (env, id) => adminIds(env).includes(id);
 
-export async function notifyAdmins(bot, env, text) {
+export async function notifyAdmins(bot, env, text, options = {}) {
   for (const id of adminIds(env)) {
-    try { await bot.api.sendMessage(id, text); } catch (e) { console.error('notifyAdmins', e); }
+    try { await bot.api.sendMessage(id, text, options); } catch (e) { console.error('notifyAdmins', e); }
   }
 }
 
@@ -291,8 +291,11 @@ export async function enforceMissedDays(bot, env) {
       const lang = users.get(m.user_id)?.lang || 'de';
 
       if (missed >= limit) {
+        const memberUser = users.get(m.user_id);
+        const displayName = memberUser?.first_name || memberUser?.username || m.username || `User ${m.user_id}`;
+        const mention = `<a href="tg://user?id=${Number(m.user_id)}">${String(displayName).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</a> (ID <code>${Number(m.user_id)}</code>)`;
         try { await kickUser(bot, g.chat_id, m.user_id); } catch (e) {
-          await notifyAdmins(bot, env, `Could not kick ${m.user_id} (missed ${missed}) from ${g.chat_id}: ${e.description || e}`);
+          await notifyAdmins(bot, env, `⚠️ Could not kick ${mention} (missed ${missed}) from group <code>${g.chat_id}</code>: ${String(e.description || e).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}`, { parse_mode: 'HTML' });
           continue;
         }
         await db.removeMember(env.DB, g.chat_id, m.user_id);
@@ -300,7 +303,7 @@ export async function enforceMissedDays(bot, env) {
         await db.logEvent(env.DB, 'kick_missed', g.chat_id, m.user_id);
         await db.setState(env.DB, 0, `cooldown_${m.user_id}`, String(nowSec() + WEEK));
         try { await bot.api.sendMessage(m.user_id, t(lang, 'kicked_missed', { limit })); } catch { /* not started */ }
-        await notifyAdmins(bot, env, `🚫 Removed ${m.username || m.user_id} from ${levelLabel(g.level)} group "${g.title || g.chat_id}" (${missed} missed days).`);
+        await notifyAdmins(bot, env, `🚫 Removed ${mention} from ${String(levelLabel(g.level)).replace(/</g, '&lt;')} group "${String(g.title || g.chat_id).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}" (${missed} missed days).`, { parse_mode: 'HTML' });
       } else if (missedOnLastDay && limit >= 3 && missed >= limit - 2) {
         try { await bot.api.sendMessage(m.user_id, t(lang, 'warn_missed', { n: missed, limit })); } catch { /* not started */ }
       }

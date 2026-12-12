@@ -6,6 +6,7 @@ import * as seats from './seats.js';
 import { registerPrivate } from './private.js';
 import { registerLearning, postDailyThemes } from './learning.js';
 import { replaceMessage } from './replace.js';
+import { refreshDailyStatus } from './status.js';
 import { ensureSchema } from './schema.js';
 import { t } from './i18n.js';
 
@@ -23,29 +24,14 @@ function markSeen(key) {
 const isGroup = (ctx) => ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-async function buildReportText(database, chatId, today = null) {
-  const end = today || logic.todayTehran();
-  const since = logic.lastDays(end)[0];
-  const members = await db.getActiveMembers(database, chatId);
-  const reports = await db.getReportsSince(database, chatId, since);
-  const excuses = await db.getExcusesSince(database, chatId, since);
-  return logic.formatReport(logic.buildGrid(members, reports, excuses, end), end);
-}
-
 async function postDailyReport(bot, database) {
-  const yesterday = DateTime.now().setZone(logic.TEHRAN).minus({ days: 1 }).toISODate();
+  // At 00:00 Tehran start a fresh current-day grid (all today's entries pending).
+  // It will be edited in place as reports and excuses arrive during the day.
   for (const group of await db.getGroups(database)) {
     try {
-      const text = await buildReportText(database, group.chat_id, yesterday);
-      // same kind as /status: the newest grid replaces the previous one
-      const parts = logic.splitMessage(text);   // big exclusive groups can exceed Telegram's 4096 limit
-      await replaceMessage(bot.api, database, group.chat_id, 'status', async () => {
-        const out = [];
-        for (const p of parts) out.push(await bot.api.sendMessage(group.chat_id, p));
-        return out;
-      });
+      await refreshDailyStatus(bot, database, group.chat_id, { forceNew: true });
     } catch (e) {
-      console.error(`Report failed for chat ${group.chat_id}:`, e);
+      console.error(`Daily status failed for chat ${group.chat_id}:`, e);
     }
   }
 }
@@ -106,12 +92,6 @@ function createBot(env) {
   const say = (ctx, key, text, extra) =>
     replaceMessage(ctx.api, env.DB, ctx.chat.id, key, () => ctx.reply(text, extra));
 
-  // today's report, or yesterday's (a review just after midnight Tehran time still finds it)
-  const findReport = (chatId, userId) => {
-    const today = logic.todayTehran();
-    const yesterday = DateTime.fromISO(today).minus({ days: 1 }).toISODate();
-    return db.findRecentReportId(env.DB, chatId, userId, today, yesterday);
-  };
 
   // is this user allowed to run admin commands in this chat?
   async function isChatAdmin(ctx) {
@@ -154,6 +134,7 @@ function createBot(env) {
     backKb: (lang) => new InlineKeyboard().text(t(lang, 'b_back'), 'menu'),
     isAdmin: (id) => seats.isAdminId(env, id),
     adminIds: () => seats.adminIds(env),
+    refreshDailyStatus,
     dmThenNote: async (ctx, lang, sendFn) => {
       try {
         await sendFn(ctx.api);
@@ -173,46 +154,56 @@ function createBot(env) {
   bot.command('status', async (ctx) => {
     if (!isGroup(ctx)) return;
     await db.registerGroup(env.DB, ctx.chat.id, ctx.chat.title);
-    const parts = logic.splitMessage(await buildReportText(env.DB, ctx.chat.id));
-    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'status', async () => {
-      const out = [];
-      for (const p of parts) out.push(await ctx.reply(p));
-      return out;
-    });
+    await refreshDailyStatus(bot, env.DB, ctx.chat.id);
   });
+
+  const htmlEscape = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const userMention = (id, name) => `<a href="tg://user?id=${Number(id)}">${htmlEscape(name || `User ${id}`)}</a> (ID <code>${Number(id)}</code>)`;
 
   bot.command('flag', async (ctx) => {
     if (!isGroup(ctx)) return;
-    const target = ctx.message?.reply_to_message?.from;
-    if (!target) return say(ctx, 'flag', '🚩 Reply to a report with /flag to flag it.');
+    const replied = ctx.message?.reply_to_message;
+    if (!replied) return say(ctx, 'flag', '🚩 Reply directly to a bot-posted report with /flag.');
     const chatId = ctx.chat.id;
     const flaggerId = ctx.from.id;
-    if (flaggerId === target.id) {
-      await notify(`Self-flag blocked: ${flaggerId} in chat ${chatId}`);
+    const report = await db.getReportByMessageId(env.DB, chatId, replied.message_id);
+    if (!report) return say(ctx, 'flag', '🔎 I could not find a saved report for that message. Reply directly to the report posted by the bot.');
+    if (flaggerId === report.user_id) {
+      const author = await db.getUser(env.DB, report.user_id);
+      await seats.notifyAdmins(bot, env,
+        `🚫 Self-flag blocked: ${userMention(report.user_id, author?.first_name || author?.username)} tried to flag their own report in chat <code>${chatId}</code>.`,
+        { parse_mode: 'HTML' });
       return say(ctx, 'flag', '🚫 You cannot flag your own report.');
     }
-    const reportId = await findReport(chatId, target.id);
-    if (!reportId) return say(ctx, 'flag', '🔎 No recent report found for this person.');
-    const { added, count } = await db.addFlag(env.DB, reportId, flaggerId);
+    const { added, count } = await db.addFlag(env.DB, report.id, flaggerId);
     if (!added) return say(ctx, 'flag', 'ℹ️ You already flagged this report.');
+    const author = await db.getUser(env.DB, report.user_id);
+    const flagger = await db.getUser(env.DB, flaggerId);
+    const authorLabel = userMention(report.user_id, author?.first_name || author?.username);
+    const flaggerLabel = userMention(flaggerId, flagger?.first_name || flagger?.username);
     if (count >= 3) {
-      await db.invalidateReport(env.DB, reportId);
-      await notify(`${target.id} report INVALIDATED in chat ${chatId} (3 flags)`);
+      await db.invalidateReport(env.DB, report.id);
+      await refreshDailyStatus(bot, env.DB, chatId).catch(e => console.error('daily status refresh after invalidation failed', e));
+      await seats.notifyAdmins(bot, env, `❌ Report by ${authorLabel} INVALIDATED in chat <code>${chatId}</code> (3 flags).`, { parse_mode: 'HTML' });
       return say(ctx, 'flag', '❌ Report invalidated (3 flags).');
     }
-    await notify(`${flaggerId} flagged ${target.id} in chat ${chatId}. Flags: ${count}/3`);
+    await seats.notifyAdmins(bot, env, `🚩 ${flaggerLabel} flagged the report by ${authorLabel} in chat <code>${chatId}</code>. Flags: ${count}/3`, { parse_mode: 'HTML' });
     return say(ctx, 'flag', `🚩 Flag registered (${count}/3).`);
   });
 
   bot.command('invalidate', async (ctx) => {
     if (!isGroup(ctx)) return;
     if (!(await isChatAdmin(ctx))) return say(ctx, 'flag', '⛔ Admins only.');
-    const target = ctx.message?.reply_to_message?.from;
-    if (!target) return say(ctx, 'flag', '🗑 Reply to a report with /invalidate.');
-    const reportId = await findReport(ctx.chat.id, target.id);
-    if (!reportId) return say(ctx, 'flag', '🔎 No recent report found for this person.');
-    await db.invalidateReport(env.DB, reportId);
-    await notify(`${target.id} report invalidated by admin ${ctx.from.id} in chat ${ctx.chat.id}`);
+    const replied = ctx.message?.reply_to_message;
+    if (!replied) return say(ctx, 'flag', '🗑 Reply directly to a bot-posted report with /invalidate.');
+    const report = await db.getReportByMessageId(env.DB, ctx.chat.id, replied.message_id);
+    if (!report) return say(ctx, 'flag', '🔎 I could not find a saved report for that message.');
+    await db.invalidateReport(env.DB, report.id);
+    await refreshDailyStatus(bot, env.DB, ctx.chat.id).catch(e => console.error('daily status refresh after admin invalidation failed', e));
+    const author = await db.getUser(env.DB, report.user_id);
+    await seats.notifyAdmins(bot, env,
+      `🗑 Report by ${userMention(report.user_id, author?.first_name || author?.username)} invalidated by admin ${userMention(ctx.from.id, ctx.from.first_name || ctx.from.username)} in chat <code>${ctx.chat.id}</code>.`,
+      { parse_mode: 'HTML' });
     return say(ctx, 'flag', '🗑 Report invalidated. ✅');
   });
 
@@ -248,9 +239,10 @@ function createBot(env) {
 
     await db.registerGroup(env.DB, chatId, ctx.chat.title);
     await db.addLevelGroup(env.DB, chatId, level);
-    await reply(exclusive
+    const pinHint = me.can_pin_messages ? '' : '\n\n📌 For the daily status report to stay pinned, also grant me the “Pin messages” permission. The report will still update without it.';
+    await reply((exclusive
       ? '🔒 Registered as EXCLUSIVE group: no queue, no seat limit, joiners are not kicked, no missed-day kicks. Reports, status, reminders, streaks and the language rule work as usual. ✅'
-      : `✅ Registered as ${seats.levelLabel(level)} group (max 10 students).`);
+      : `✅ Registered as ${seats.levelLabel(level)} group (max 10 students).`) + pinHint);
     if (!exclusive) await seats.fillSeats(bot, env, level);
   }
 
@@ -301,7 +293,7 @@ function createBot(env) {
         const ok = inv && inv.status === 'active' && inv.user_id === user.id && inv.chat_id === chat.id;
         if (!ok) {
           try { await seats.kickUser(bot, chat.id, user.id); } catch (e) {
-            await notify(`Could not kick uninvited user ${user.id} from ${chat.id}: ${e.description || e}`);
+            await seats.notifyAdmins(bot, env, `⚠️ Could not kick ${userMention(user.id, user.first_name || user.username)} from group <code>${chat.id}</code>: ${htmlEscape(e.description || e)}`, { parse_mode: 'HTML' });
           }
           await db.logEvent(env.DB, 'kick_uninvited', chat.id, user.id);
           return;
@@ -312,9 +304,10 @@ function createBot(env) {
       }
 
       await db.registerGroup(env.DB, chat.id, chat.title);
-      await db.addMember(env.DB, chat.id, user.id, user.username || user.first_name, logic.todayTehran());
+      await db.addMember(env.DB, chat.id, user.id, user.username || user.first_name, logic.todayTehran(), user.first_name || null);
       markSeen(`${chat.id}:${user.id}`);
       await db.logEvent(env.DB, 'join', chat.id, user.id);
+      if (lg) await refreshDailyStatus(bot, env.DB, chat.id).catch(e => console.error('daily status refresh after join failed', e));
     }
 
     if (wasIn && !isIn) {
@@ -325,6 +318,7 @@ function createBot(env) {
         const u = await db.getUser(env.DB, user.id);
         if (u && u.level === lg.level) await db.updateUser(env.DB, user.id, { level: null });
         if (lg.level !== seats.EXCL) await seats.fillSeats(bot, env, lg.level);
+        await refreshDailyStatus(bot, env.DB, chat.id).catch(e => console.error('daily status refresh after leave failed', e));
       }
     }
   });
@@ -369,8 +363,11 @@ function createBot(env) {
     const key = `${chatId}:${ctx.from.id}`;
     if (!seen.has(key)) {
       await db.touchMember(env.DB, chatId, ctx.chat.title, ctx.from.id,
-        ctx.from.username || ctx.from.first_name, logic.todayTehran());
+        ctx.from.username || ctx.from.first_name, logic.todayTehran(), ctx.from.first_name || null);
       markSeen(key);
+      if (await db.getLevelGroup(env.DB, chatId)) {
+        await refreshDailyStatus(bot, env.DB, chatId).catch(e => console.error('daily status refresh after member activity failed', e));
+      }
     }
 
     // NOTE: Report submission is now handled via private chat "Write report" button.

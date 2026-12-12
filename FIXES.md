@@ -1,4 +1,4 @@
-# ReportBot — AI repair and deployment notes
+# ReportBot v2.5.0 — AI repair and deployment notes
 
 ## Upgrade your existing Cloudflare deployment
 
@@ -32,7 +32,7 @@
 
 ## Verification
 
-Local Node 22 tests: 27/27 pass. All 13 source, script and test modules pass `node --check`. Tests use mocked AI/Telegram responses and a SQLite adapter; the delivery-queue unit tests use temporary import stubs for external modules that are not invoked by those tests. Live API credentials, Telegram permissions, a full dependency installation and a real Wrangler deployment were not verified in this environment. The uploaded `.dev.vars`, local `.wrangler` data, `node_modules` and `.git` history are deliberately excluded; existing remote secrets and production D1 data are not changed by this archive.
+Local Node 22 tests: 40/40 pass. All 14 source, script and test modules pass `node --check`. Tests use mocked AI/Telegram responses and a SQLite adapter; the delivery-queue unit tests use temporary import stubs for external modules that are not invoked by those tests. Live API credentials, Telegram permissions, a full dependency installation and a real Wrangler deployment were not verified in this environment. The uploaded `.dev.vars`, local `.wrangler` data, `node_modules` and `.git` history are deliberately excluded; existing remote secrets and production D1 data are not changed by this archive.
 
 ## Remaining account-side actions
 
@@ -75,3 +75,46 @@ Official references: https://developers.cloudflare.com/workers-ai/configuration/
 
 - Regression tests cover Telegram HTML formatting, Groq-first announcement generation, draft retention and persistence, admin-excluded everyone broadcasts, multi-group Persian broadcasts, and per-version localized deployment notices.
 - Tests use mocked provider/Telegram responses and a SQLite adapter. They validate application logic, not live API keys, Telegram permissions, Cloudflare account limits or production deployment.
+
+
+## v2.4 — Report workflow and learning improvements
+
+- Revised reports now include a translation in the user's selected language (fa/en/de); if the main revision response omits it, the bot tries the translation provider cascade as a fallback. Confirmation remains blocked until a translation is available, with a manual retry button.
+- The revised German text is sent in a Telegram `<pre>` block for native copy interaction. The Revise action now uses the latest revision as its input, so users only need to type new instructions.
+- Character counts (source and revised) and the configured minimum appear before confirmation. The Confirm button is not offered while the revised text is below the minimum.
+- Published group reports include the author's clickable Telegram display name and ID.
+- A single daily 7-day status report is pinned per group at 00:00 Tehran, then edited in place after report submissions, admin excuses, joins/leaves and invalidations. It is unpinned/deleted and replaced at the next Tehran midnight. The bot needs `can_pin_messages` to pin; without it, the message still sends and updates but remains unpinned.
+- After a report posts, the user receives one grouped list of AI-suggested words found in that report. They can reply with item numbers or exact custom phrases present in the report, maximum five. Persian and Arabic numerals/separators are normalized.
+- Each user's selected words are translated in one AI batch and saved as one pending report-word batch. Admins receive one notification per report, can inspect the complete list in one message, and approve/reject the batch. Approved words are inserted into the quiz dictionary.
+- Every successful AI Support question/answer is logged with user name, ID, language, provider and timestamp. Admins can download up to the latest 10,000 records as UTF-8 CSV (reduced automatically if the file would exceed Telegram’s upload limit) from Admin panel → FAQ/AI Logs. AI Support tells users that conversations are logged for admin review/support improvement.
+- Added additive D1 migrations for `report_drafts.translation`, `members.first_name`, `report_word_batches` and `ai_support_logs`; backup includes the two new tables.
+
+- `/flag` and `/invalidate` now resolve the replied-to bot message through the stored `reports.message_id`, so report ownership/flags refer to the actual author rather than the bot account. Admin notices include clickable author and flagger names.
+
+## v2.4 verification
+
+- 36/36 regression tests passed using Node 22, mocked AI/Telegram responses, and a SQLite adapter.
+- Tests cover translation return, batch vocabulary translation, grouped word submissions, AI Support logs, member display names, pinned/editable daily status, and report workflow source guards.
+- The tests do not verify live provider credentials, actual Telegram pin permissions, real-user copy UI behavior on every Telegram client, or a live Cloudflare deployment. External dependencies were represented by temporary test stubs in this local test run; these stubs are excluded from the release archive and the project's normal `npm ci` installs the real packages.
+
+
+
+## v2.4.1 UI changes
+
+- Main menu: after a level is selected, the Write report action appears first on its own full-width inline-keyboard row. The main menu no longer contains separate Today's theme, Reminder, Language, Contact admin, or Rules buttons.
+- Settings: Reminder on/off and Language are grouped under Settings. Changing the language returns the user to Settings.
+- Help: FAQ, AI Support, Help guide, Rules and Contact admin remain grouped under Help.
+- Report start: the current group's today's theme and writing prompt are displayed in the same screen as the report-writing instructions. The separate theme menu entry is no longer shown.
+- Mandatory channel join: the prompt and the “not joined” error now include both English and Persian on the same message for every user language.
+- This is an additive UI-only update; it does not change the report, vocabulary, daily status, broadcast, or AI support database tables.
+
+
+## v2.5.0 UI bug fixes
+
+- **Change level** is now also available in Settings; the existing main-menu shortcut is retained. The level picker and validation screens opened from Settings return to Settings.
+- The main menu checks actual group membership through `getUserGroups()` and queue membership through `getQueueRow()`.
+- Group members do not see **Queue position**.
+- Queued users do not see **Write report**, **My streak**, or **Leaderboard**; they retain **Queue position** so they can check or leave the queue.
+- Report writing and group statistics are shown only to users who are actual group members and are not waiting in the queue.
+- Users without a group or queue retain **Choose level** and **Queue position**.
+- No database schema changes are required.

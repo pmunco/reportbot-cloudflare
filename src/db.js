@@ -18,18 +18,27 @@ export async function getGroups(db) {
   return result.results || [];
 }
 
-export async function addMember(db, chatId, userId, username, joinedAt) {
+export async function addMember(db, chatId, userId, username, joinedAt, firstName = null) {
   await db.prepare(
-    `INSERT INTO members (chat_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username`
-  ).bind(chatId, userId, username, joinedAt).run();
+    `INSERT INTO members (chat_id, user_id, username, joined_at, first_name) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username,
+       first_name = COALESCE(excluded.first_name, members.first_name)`
+  ).bind(chatId, userId, username, joinedAt, firstName).run();
 }
 
 export async function getActiveMembers(db, chatId) {
   const result = await db.prepare(
-    'SELECT user_id, username, joined_at FROM members WHERE chat_id = ?'
+    `SELECT m.user_id, COALESCE(m.first_name, u.first_name, m.username) AS username,
+       COALESCE(m.first_name, u.first_name) AS first_name, m.joined_at
+     FROM members m LEFT JOIN users u ON u.user_id = m.user_id WHERE m.chat_id = ?`
   ).bind(chatId).all();
   return result.results || [];
+}
+
+export async function getReportByMessageId(db, chatId, messageId) {
+  return db.prepare(
+    'SELECT * FROM reports WHERE chat_id = ? AND message_id = ? AND valid = 1 ORDER BY id DESC LIMIT 1'
+  ).bind(chatId, messageId).first();
 }
 
 export async function saveReport(db, chatId, userId, date, text, textHash, createdAt, themeBonus = 0, messageId = null) {
@@ -344,13 +353,14 @@ export async function countReportsOnDate(db, date) {
 }
 
 /** Register group + member in ONE database round trip. */
-export async function touchMember(db, chatId, title, userId, username, joinedAt) {
+export async function touchMember(db, chatId, title, userId, username, joinedAt, firstName = null) {
   await db.batch([
     db.prepare('INSERT OR REPLACE INTO groups (chat_id, title) VALUES (?, ?)').bind(chatId, title),
     db.prepare(
-      `INSERT INTO members (chat_id, user_id, username, joined_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username`
-    ).bind(chatId, userId, username, joinedAt),
+      `INSERT INTO members (chat_id, user_id, username, joined_at, first_name) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(chat_id, user_id) DO UPDATE SET username = excluded.username,
+         first_name = COALESCE(excluded.first_name, members.first_name)`
+    ).bind(chatId, userId, username, joinedAt, firstName),
   ]);
 }
 
@@ -580,15 +590,16 @@ export async function getDraft(db, userId) {
 
 export async function saveDraft(db, draft) {
   await db.prepare(
-    `INSERT INTO report_drafts (user_id, chat_id, date, original, revised, feedback, related, stage, created_at, updated_at, explanations, vocabulary)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO report_drafts (user_id, chat_id, date, original, revised, feedback, related, stage, created_at, updated_at, explanations, vocabulary, translation)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id, date=excluded.date,
        original=excluded.original, revised=excluded.revised, feedback=excluded.feedback,
        related=excluded.related, stage=excluded.stage, updated_at=excluded.updated_at,
-       explanations=excluded.explanations, vocabulary=excluded.vocabulary`
+       explanations=excluded.explanations, vocabulary=excluded.vocabulary,
+       translation=excluded.translation`
   ).bind(draft.user_id, draft.chat_id, draft.date, draft.original, draft.revised, draft.feedback || '',
     draft.related || 0, draft.stage || 'preview', draft.created_at, draft.updated_at,
-    draft.explanations || '[]', draft.vocabulary || '[]').run();
+    draft.explanations || '[]', draft.vocabulary || '[]', draft.translation || '').run();
 }
 
 export async function setDraftStage(db, userId, stage) {
@@ -600,13 +611,13 @@ export async function deleteDraft(db, userId) {
   await db.prepare('DELETE FROM report_drafts WHERE user_id = ?').bind(userId).run();
 }
 
-export async function addDictionarySuggestion(db, userId, translation, ts) {
+export async function addDictionarySuggestion(db, userId, translation, ts, status = 'pending') {
   const r = await db.prepare(
     `INSERT INTO dictionary_suggestions
-     (user_id, word, meaning_fa, meaning_en, meaning_de, wrong_fa, wrong_en, wrong_de, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (user_id, word, meaning_fa, meaning_en, meaning_de, wrong_fa, wrong_en, wrong_de, created_at, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(userId, translation.word, translation.fa, translation.en, translation.de,
-    JSON.stringify(translation.wrong_fa), JSON.stringify(translation.wrong_en), JSON.stringify(translation.wrong_de), ts).run();
+    JSON.stringify(translation.wrong_fa), JSON.stringify(translation.wrong_en), JSON.stringify(translation.wrong_de), ts, status).run();
   return r.meta.last_row_id;
 }
 
@@ -819,6 +830,62 @@ export async function getGroqChatHistory(db, userId) {
 export async function clearGroqChatHistory(db, userId) {
   const key = `groq_chat_${userId}`;
   await delState(db, 0, key);
+}
+
+
+// ---- v2.4: downloadable AI Support question/answer audit log ----
+export async function addAiSupportLog(db, row) {
+  const r = await db.prepare(
+    `INSERT INTO ai_support_logs (user_id, username, first_name, lang, question, answer, provider, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(row.user_id, row.username || null, row.first_name || null, row.lang || 'en',
+    String(row.question || '').slice(0, 4000), String(row.answer || '').slice(0, 4000),
+    row.provider || null, Number(row.created_at) || Math.floor(Date.now() / 1000)).run();
+  return r.meta.last_row_id;
+}
+
+export async function getAiSupportLogs(db, limit = 10000) {
+  const r = await db.prepare(
+    'SELECT * FROM ai_support_logs ORDER BY id DESC LIMIT ?'
+  ).bind(Math.max(1, Math.min(20000, Number(limit) || 10000))).all();
+  return r.results || [];
+}
+
+export async function countAiSupportLogs(db) {
+  return (await db.prepare('SELECT COUNT(*) c FROM ai_support_logs').first())?.c || 0;
+}
+
+// ---- v2.4: one grouped vocabulary submission per user's report ----
+export async function addReportWordBatch(db, batch) {
+  const r = await db.prepare(
+    `INSERT INTO report_word_batches
+     (user_id, username, first_name, chat_id, report_date, report_text, words, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+  ).bind(batch.user_id, batch.username || null, batch.first_name || null, batch.chat_id,
+    batch.report_date, batch.report_text, typeof batch.words === 'string' ? batch.words : JSON.stringify(batch.words),
+    Number(batch.created_at) || Math.floor(Date.now() / 1000)).run();
+  return r.meta.last_row_id;
+}
+
+export async function getReportWordBatch(db, id) {
+  return db.prepare('SELECT * FROM report_word_batches WHERE id = ?').bind(Number(id)).first();
+}
+
+export async function listPendingReportWordBatches(db, limit = 20) {
+  const r = await db.prepare(
+    "SELECT * FROM report_word_batches WHERE status = 'pending' ORDER BY id DESC LIMIT ?"
+  ).bind(Math.max(1, Math.min(100, Number(limit) || 20))).all();
+  return r.results || [];
+}
+
+export async function countPendingReportWordBatches(db) {
+  return (await db.prepare("SELECT COUNT(*) c FROM report_word_batches WHERE status = 'pending'").first())?.c || 0;
+}
+
+export async function setReportWordBatchStatus(db, id, status, reviewerId = null, ts = Math.floor(Date.now() / 1000)) {
+  await db.prepare(
+    'UPDATE report_word_batches SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?'
+  ).bind(status, reviewerId, ts, Number(id)).run();
 }
 
 // ==================== Custom Rules (v2.1) ====================

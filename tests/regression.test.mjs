@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -5,6 +6,10 @@ import * as ai from '../src/ai.js';
 import * as db from '../src/db.js';
 import * as seats from '../src/seats.js';
 import { ensureSchema } from '../src/schema.js';
+import * as logic from '../src/logic.js';
+import { getMainMenuVisibility } from '../src/private.js';
+import { buildDailyStatusText, refreshDailyStatus } from '../src/status.js';
+import { normalizeWordSelectionInput } from '../src/learning.js';
 
 const openAI = text => Response.json({ choices: [{ message: { content: text } }] });
 const mockFetch = async (fn, body) => {
@@ -68,8 +73,8 @@ test('fresh D1 schema, existing schema migration, draft persistence and FAQ/hist
     await ensureSchema(D);await ensureSchema(D);
     // A new connection wrapper emulates a cold start against an existing database.
     await ensureSchema({...D});
-    const draft={user_id:1,chat_id:2,date:'2026-12-12',original:'draft',revised:'revised',created_at:1,updated_at:2,explanations:'[{"error":"test"}]',vocabulary:'[{"german":"Haus"}]'};
-    await db.saveDraft(D,draft);assert.equal((await db.getDraft(D,1)).explanations,draft.explanations);
+    const draft={user_id:1,chat_id:2,date:'2026-12-12',original:'draft',revised:'revised',translation:'ترجمه',created_at:1,updated_at:2,explanations:'[{"error":"test"}]',vocabulary:'[{"german":"Haus"}]'};
+    await db.saveDraft(D,draft);assert.equal((await db.getDraft(D,1)).explanations,draft.explanations);assert.equal((await db.getDraft(D,1)).translation,'ترجمه');
     await db.saveDraft(D,{...draft,revised:'new'});assert.equal((await db.getDraft(D,1)).revised,'new');
     await db.addFAQEntry(D,'question','answer');assert.equal((await db.getFAQ(D))[0].answer,'answer');
     await db.updateFAQEntry(D,0,'q','a','en');assert.equal((await db.getFAQ(D))[0].answer,'a');
@@ -374,4 +379,270 @@ test('channel announcements are posted using Telegram HTML parse mode', async ()
     assert.equal(request.extra.parse_mode, 'HTML');
     assert.equal((await ai.getLastChannelMessages({ DB: D }))[0].text, 'سلام\n• به کانال خوش آمدید');
   } finally { D.close(); }
+});
+
+
+test('revision prompt requests a faithful user-language translation and revisedReport returns it', async () => {
+  const payload = {
+    revised: 'Heute bin ich zur Arbeit gegangen.',
+    translation: 'امروز به سر کار رفتم.',
+    feedback: 'Sehr gut!', related: false, explanations: [], vocabulary: [],
+  };
+  await mockFetch(async (_url, opts) => {
+    const request = JSON.parse(opts.body);
+    assert.match(request.messages[0].content, /Translate the revised German report faithfully/);
+    return openAI(JSON.stringify(payload));
+  }, async () => {
+    const result = await ai.reviseReport({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }, {
+      text: 'Heute ich gehe Arbeit.', level: 'A2', lang: 'fa',
+    });
+    assert.equal(result.translation, payload.translation);
+  });
+});
+
+test('translateWords returns one translated dictionary batch with quiz distractors', async () => {
+  const item = {
+    word: 'die Entscheidung', fa: 'تصمیم', en: 'decision', de: 'Eine Wahl zwischen Möglichkeiten.',
+    wrong_fa: ['کتاب', 'خانه', 'زمان'], wrong_en: ['book', 'house', 'time'], wrong_de: ['ein Buch', 'ein Haus', 'eine Uhr'],
+  };
+  await mockFetch(async (_url, opts) => {
+    const request = JSON.parse(opts.body);
+    assert.match(request.messages[0].content, /Translate each exact German word or phrase/);
+    return openAI(JSON.stringify({ items: [item] }));
+  }, async () => {
+    const result = await ai.translateWords({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }, ['die Entscheidung']);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].fa, 'تصمیم');
+    assert.equal(result[0].wrong_en.length, 3);
+  });
+});
+
+test('v2.4 persists grouped word submissions, AI support Q&A logs and member display names', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.addMember(D, -100, 11, 'alex_user', '2026-12-01', 'Alex');
+    assert.equal((await db.getActiveMembers(D, -100))[0].username, 'Alex');
+
+    const batchId = await db.addReportWordBatch(D, {
+      user_id: 11, username: 'alex_user', first_name: 'Alex', chat_id: -100,
+      report_date: '2026-12-12', report_text: 'Ich treffe eine Entscheidung.',
+      words: [{ word: 'die Entscheidung', fa: 'تصمیم', en: 'decision', de: 'Eine Wahl.', wrong_fa: ['الف','ب','پ'], wrong_en: ['a','b','c'], wrong_de: ['x','y','z'] }],
+      created_at: 100,
+    });
+    assert.equal(await db.countPendingReportWordBatches(D), 1);
+    assert.equal((await db.getReportWordBatch(D, batchId)).first_name, 'Alex');
+    assert.equal((await db.listPendingReportWordBatches(D))[0].id, batchId);
+    await db.setReportWordBatchStatus(D, batchId, 'approved', 99, 101);
+    assert.equal(await db.countPendingReportWordBatches(D), 0);
+
+    await db.addAiSupportLog(D, { user_id: 11, username: 'alex_user', first_name: 'Alex', lang: 'fa', question: 'چطور گزارش بنویسم؟', answer: 'از منوی ربات شروع کن.', provider: 'groq', created_at: 102 });
+    assert.equal(await db.countAiSupportLogs(D), 1);
+    const log = (await db.getAiSupportLogs(D))[0];
+    assert.equal(log.first_name, 'Alex');
+    assert.equal(log.question, 'چطور گزارش بنویسم؟');
+    assert.equal(log.answer, 'از منوی ربات شروع کن.');
+
+    const translation = { word: 'die Entscheidung', fa: 'تصمیم', en: 'decision', de: 'Eine Wahl.', wrong_fa: ['الف','ب','پ'], wrong_en: ['a','b','c'], wrong_de: ['x','y','z'] };
+    await db.addDictionarySuggestion(D, 11, translation, 103, 'approved');
+    assert.equal((await db.getRandomApprovedWord(D)).word, 'die Entscheidung');
+  } finally { D.close(); }
+});
+
+test('daily status is pinned once, edited after reports, and replaced on the next day', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const today = logic.todayTehran();
+    const chatId = -100123;
+    await db.registerGroup(D, chatId, 'Test group');
+    await db.addMember(D, chatId, 11, 'alex_user', '2026-12-01', 'Alex');
+    await db.addMember(D, chatId, 22, 'sam_user', '2026-12-02', 'Sam');
+    await db.setState(D, chatId, 'last_status', '77'); // v2.3's old replaceMessage status
+
+    const sent = [];
+    const edits = [];
+    const pinned = [];
+    const unpinned = [];
+    const deleted = [];
+    let nextId = 100;
+    const bot = { api: {
+      sendMessage: async (id, text, extra) => { const m = { message_id: ++nextId, chat_id: id, text, extra }; sent.push(m); return m; },
+      editMessageText: async (id, messageId, text, extra) => { edits.push({ id, messageId, text, extra }); return true; },
+      pinChatMessage: async (id, messageId) => { pinned.push({ id, messageId }); return true; },
+      unpinChatMessage: async (id, messageId) => { unpinned.push({ id, messageId }); return true; },
+      deleteMessage: async (id, messageId) => { deleted.push({ id, messageId }); return true; },
+    } };
+
+    const initialText = await buildDailyStatusText(D, chatId, today);
+    assert.match(initialText, /tg:\/\/user\?id=11/);
+    assert.match(initialText, /Alex/);
+    assert.match(initialText, /\(11\)/);
+
+    const firstIds = await refreshDailyStatus(bot, D, chatId, { date: today, forceNew: true });
+    assert.equal(firstIds.length, 1);
+    assert.equal(pinned.length, 1);
+    assert.ok(deleted.some(x => x.messageId === 77));
+    assert.equal(await db.getState(D, chatId, 'last_status'), null);
+    assert.equal(sent[0].extra.parse_mode, 'HTML');
+
+    await db.saveReport(D, chatId, 11, today, 'Ich lerne Deutsch.', 'hash', new Date().toISOString(), 0, 999);
+    await refreshDailyStatus(bot, D, chatId, { date: today });
+    assert.equal(edits.length, 1);
+    assert.match(edits[0].text, /🟢/);
+    assert.equal(edits[0].messageId, firstIds[0]);
+
+    await db.addExcuse(D, chatId, 22, today);
+    await refreshDailyStatus(bot, D, chatId, { date: today });
+    assert.equal(edits.length, 2);
+    assert.match(edits[1].text, /🟡/);
+    assert.equal(edits[1].messageId, firstIds[0]);
+
+    const tomorrow = new Date(`${today}T00:00:00Z`);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const nextDate = tomorrow.toISOString().slice(0, 10);
+    const secondIds = await refreshDailyStatus(bot, D, chatId, { date: nextDate, forceNew: true });
+    assert.notEqual(secondIds[0], firstIds[0]);
+    assert.equal(unpinned[0].messageId, firstIds[0]);
+    assert.ok(deleted.some(x => x.messageId === firstIds[0]));
+    assert.equal(pinned.length, 2);
+    assert.equal(await db.getState(D, chatId, 'daily_status_date'), nextDate);
+  } finally { D.close(); }
+});
+
+test('report workflow reuses the latest revision, attributes group posts, and no longer sends vocab to admins before posting', async () => {
+  const fs = await import('node:fs/promises');
+  const learning = await fs.readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  assert.match(learning, /revise\(ctx, user, lang, draft\.revised, text, true\)/);
+  assert.match(learning, /Report by <a href="tg:\/\/user\?id=/);
+  assert.match(learning, /<pre>\$\{escHtml\(draft\.revised\)\}<\/pre>/);
+  assert.match(learning, /length >= limit && translationReady/);
+  assert.match(learning, /if \(lang !== 'de' && !String\(draft\.translation/);
+  assert.match(learning, /bot\.callbackQuery\('r:translate'/);
+  assert.match(learning, /report_words_/);
+  assert.doesNotMatch(learning, /sendVocabularyToAdmin/);
+});
+
+test('AI Support logs are exported through an admin-only CSV action', async () => {
+  const fs = await import('node:fs/promises');
+  const source = await fs.readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /db\.addAiSupportLog/);
+  assert.match(source, /Download AI Q&A Logs/);
+  assert.match(source, /new InputFile\(bytes,/);
+});
+
+
+test('word-selection parser accepts Persian and Arabic digits and separators', () => {
+  assert.deepEqual(normalizeWordSelectionInput('۱،۳'), ['1', '3']);
+  assert.deepEqual(normalizeWordSelectionInput('٢;٤'), ['2', '4']);
+  assert.deepEqual(normalizeWordSelectionInput('1 3'), ['1', '3']);
+  assert.deepEqual(normalizeWordSelectionInput('2, die Entscheidung'), ['2', 'die Entscheidung']);
+});
+
+
+test('reports can be found by the Telegram message posted by the bot', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.saveReport(D, -100, 77, logic.todayTehran(), 'Mein Bericht ist lang genug.', 'hash-77', new Date().toISOString(), 0, 9876);
+    const report = await db.getReportByMessageId(D, -100, 9876);
+    assert.equal(report.user_id, 77);
+    assert.equal(report.message_id, 9876);
+    assert.equal(await db.getReportByMessageId(D, -101, 9876), null);
+  } finally { D.close(); }
+});
+
+
+test('flag and invalidate resolve report authors through the replied-to bot message ID', async () => {
+  const fs = await import('node:fs/promises');
+  const source = await fs.readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.match(source, /db\.getReportByMessageId\(env\.DB, chatId, replied\.message_id\)/);
+  assert.match(source, /db\.getReportByMessageId\(env\.DB, ctx\.chat\.id, replied\.message_id\)/);
+  assert.doesNotMatch(source, /const target = ctx\.message\?\.reply_to_message\?\.from/);
+});
+
+
+test('v2.4.1 menu keeps report as its first conditional action and secondary actions out', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const menu = source.match(/async function showMenu\(ctx, user, note = ''\) \{([\s\S]*?)\n  \}\n\n  async function showSettings/);
+  assert.ok(menu, 'main menu builder exists');
+  const body = menu[1];
+  assert.ok(body.indexOf('visibility.showWriteReport') >= 0);
+  assert.ok(body.indexOf('visibility.showWriteReport') < body.indexOf('visibility.showChooseLevel'));
+  assert.match(body, /'b_settings'/);
+  assert.match(body, /'b_help'/);
+  assert.doesNotMatch(body, /'b_theme'|'b_rem'|'b_lang'|'b_support'|'b_rules'/);
+  assert.match(body, /visibility\.showChangeLevel/);
+});
+
+test('v2.4.1 settings screen owns reminder and language controls', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const settings = source.match(/async function showSettings\(ctx, user, note = ''\) \{([\s\S]*?)\n  \}/);
+  assert.ok(settings, 'settings screen exists');
+  assert.match(settings[1], /'b_rem'/);
+  assert.match(settings[1], /'b_lang'/);
+  assert.match(source, /bot\.callbackQuery\('settings'/);
+  assert.match(source, /return showSettings\(ctx, \{ \.\.\.user, reminders \}/);
+  assert.match(source, /if \(returnTo === 'settings'\) return showSettings/);
+});
+
+test('v2.4.1 report start shows the current theme and prompt together', async () => {
+  const source = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  const start = source.match(/async function start\(ctx, user, lang\) \{([\s\S]*?)\n  \}/);
+  assert.ok(start, 'report start handler exists');
+  assert.match(start[1], /db\.getTheme/);
+  assert.match(start[1], /'theme_current'/);
+  assert.match(start[1], /'report_ask'/);
+  assert.match(start[1], /const prompt = `\$\{themeText\}\\n\\n\$\{t\(lang, 'report_ask'\)\}`/);
+});
+
+test('v2.4.1 mandatory channel onboarding is bilingual in English and Persian', async () => {
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  assert.match(privateSource, /t\(user\.lang, 'channel_join_bilingual'\)/);
+  assert.match(privateSource, /t\(user\.lang, 'channel_not_joined_bilingual'\)/);
+  assert.match(i18n, /channel_join_bilingual:[\s\S]*?Join our announcements channel[\s\S]*?برای استفاده از ربات/);
+  assert.match(i18n, /channel_not_joined_bilingual:[\s\S]*?You have not joined[\s\S]*?هنوز عضو کانال/);
+});
+
+
+test('v2.5 main menu shows group actions only for members', () => {
+  const menu = getMainMenuVisibility({ hasLevel: true, isMember: true, isQueued: false });
+  assert.equal(menu.showWriteReport, true);
+  assert.equal(menu.showQueuePosition, false);
+  assert.equal(menu.showStreak, true);
+  assert.equal(menu.showLeaderboard, true);
+  assert.equal(menu.showChangeLevel, true);
+});
+
+test('v2.5 queued users see queue position but not report or group statistics', () => {
+  const menu = getMainMenuVisibility({ hasLevel: true, isMember: false, isQueued: true });
+  assert.equal(menu.showWriteReport, false);
+  assert.equal(menu.showQueuePosition, true);
+  assert.equal(menu.showStreak, false);
+  assert.equal(menu.showLeaderboard, false);
+  assert.equal(menu.showChangeLevel, true);
+});
+
+test('v2.5 users without a group or queue can choose a level and see queue status', () => {
+  const menu = getMainMenuVisibility({ hasLevel: false, isMember: false, isQueued: false });
+  assert.equal(menu.showChooseLevel, true);
+  assert.equal(menu.showWriteReport, false);
+  assert.equal(menu.showQueuePosition, true);
+  assert.equal(menu.showStreak, false);
+  assert.equal(menu.showLeaderboard, false);
+  assert.equal(menu.showChangeLevel, false);
+});
+
+test('v2.5 Change level is in Settings and its picker returns to Settings', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const settings = source.match(/async function showSettings\(ctx, user, note = ''\) \{([\s\S]*?)\n  \}/);
+  assert.ok(settings, 'settings screen exists');
+  assert.match(settings[1], /if \(user\.level\) kb\.text\(t\(lang, 'b_change'\), 'chg_settings'\)/);
+  assert.match(source, /openChangeLevel\(ctx, user, lang, 'settings', 'chgset'\)/);
+  assert.match(source, /levelKb\(prefix, lang, backTo\)/);
+  const menu = source.match(/async function showMenu\(ctx, user, note = ''\) \{([\s\S]*?)\n  \}\n\n  async function showSettings/);
+  assert.ok(menu, 'main menu builder exists');
+  assert.match(menu[1], /visibility\.showChangeLevel/);
+  assert.match(menu[1], /'b_change'\), 'chg'/);
 });

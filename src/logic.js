@@ -103,7 +103,9 @@ export function buildGrid(members, reports, excuses, today, liveToday = todayTeh
     const days = dates.map(d => dayStatus(m.user_id, d, reports, excuses, m.joined_at, liveToday));
     const score = days.filter(s => s === '🟢').length;
     return {
+      user_id: m.user_id,
       username: m.username,
+      first_name: m.first_name || null,
       veteran: isVeteran(m.joined_at, today),
       days,
       score
@@ -128,23 +130,27 @@ export function buildGrid(members, reports, excuses, today, liveToday = todayTeh
  * @returns {string}
  */
 export function formatReport(rows, today) {
-  if (rows.length === 0) return 'No active members.';
-  
+  const escapeHtml = (value) => String(value ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  if (rows.length === 0) return '<b>📊 Daily status report</b>\n\nNo active members.';
+
   const dates = lastDays(today);
-  const header = dates.map(d => d.slice(5)).join(' '); // MM-DD
-  
-  let text = `📊 Status Report (${today})\n\n`;
-  text += `      ${header}\n`;
-  text += '─'.repeat(50) + '\n';
-  
+  const header = dates.map(d => d.slice(5)).join('  ');
+  let text = `📊 <b>Daily status report · ${escapeHtml(today)}</b>\n\n`;
+  text += `<code>       ${header}</code>\n`;
+  text += '━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n';
+
   for (const row of rows) {
-    const badge = row.veteran ? '⭐' : '  ';
-    const grid = row.days.join(' ');
-    text += `${badge} ${row.username}\n   ${grid}\n`;
+    const badge = row.veteran ? '⭐' : '👤';
+    const displayName = row.username || row.first_name || `User ${row.user_id}`;
+    const name = row.user_id
+      ? `<a href="tg://user?id=${Number(row.user_id)}">${escapeHtml(displayName)}</a> <code>(${Number(row.user_id)})</code>`
+      : escapeHtml(displayName);
+    text += `${badge} ${name}\n   ${row.days.join('  ')}\n`;
   }
-  
-  text += '\n🟢 Report | 🟡 Excused | 🔴 Missed\n⭕️ Pending (today) | ⚪️ Not in group yet';
-  
+
+  text += '\n🟢 Report  ·  🟡 Excused  ·  🔴 Missed\n⭕️ Pending today  ·  ⚪️ Not in group yet';
   return text;
 }
 

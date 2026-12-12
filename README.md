@@ -1,11 +1,11 @@
-# ReportBot v2.3 — deployment quick start
+# ReportBot v2.5.0 — deployment quick start
 
 See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. Run `npm ci`, then `npm run deploy` (or `npx wrangler deploy`) from this folder, and send `/aitest` to your bot in a private admin chat. The first scheduled minute after deployment queues the localized `/start` notice. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
 
 # ReportBot
 
 A Telegram bot for German-learning groups, running on **Cloudflare Workers** with a **D1** database.
-Members write daily reports in **private chat with AI assistance** — the bot revises drafts into natural German, shows an interactive preview, gates publishing with vocabulary quizzes, and posts the finalized report to the user's assigned level group on their behalf. The bot also manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
+Members write daily reports in **private chat with AI assistance** — the bot revises drafts into natural German, shows a copyable revision plus a translation in the member’s selected language, gates publishing with vocabulary quizzes, and posts the attributed report to the assigned level group. The bot also manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
 
 > Built with [grammY](https://grammy.dev), [Luxon](https://moment.github.io/luxon/) and Cloudflare D1. No server needed.
 
@@ -30,16 +30,16 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 ## Features
 
 ### AI-Assisted Daily Reports (v2)
-- **Private chat workflow**: Tap **«Write report»**, send your draft (any language, up to 3500 chars), the AI revises it into clean, natural German tailored to your level (A2 / B1 / B2–C1), shows an interactive preview with **Confirm / Revise with instructions / Edit draft / Discard** buttons.
+- **Private chat workflow**: Tap **«Write report»**, send your draft (up to 3500 chars), the AI revises it into natural German for your level and shows a copyable code block, a faithful translation in your selected language, feedback, and original/revised character counts before you can confirm.
 - **Multi-provider AI cascade** with automatic failover:
   - **Reports & Translation**: **Groq → Cloudflare Workers AI → Claude → NVIDIA → Gemini → OpenRouter** (configurable via `AI_PROVIDER_ORDER`; Groq is first because it was verified working in the deployed bot)
   - **FAQ & Channel**: **Groq → Cloudflare Workers AI** (configurable via `AI_FAQ_PROVIDER_ORDER`)
 - **Gated publishing**: Before posting, eligible users (≥7-day streak or admin) answer a **4-option vocabulary quiz** from admin-approved words. Wrong answers show the correct answer but **do not block** report submission.
 - **Duplicate detection**: SHA-256 hash over the last 30 days of reports (all members).
-- **Theme bonus**: Daily writing themes generated at midnight Tehran per level group. Reports aligned with the theme earn **+10 bonus points** (stored in `reports.theme_bonus`).
-- **Group posting**: On confirmation, the bot publishes the finalized report directly to the user's assigned level group on their behalf.
+- **Theme bonus**: Daily writing themes generated at midnight Tehran per level group. Reports aligned with the theme earn **+10 bonus points** (stored in `reports.theme_bonus`). The current theme and prompt are displayed when a member starts writing a report.
+- **Group posting**: On confirmation, the bot publishes the finalized report with the author's clickable Telegram name and user ID.
 - Days follow **Tehran time** (UTC+3:30, no DST).
-- At **00:00 Tehran** the bot posts a 7-day status grid: 🟢 report · 🟡 excused · 🔴 missed · ⭕️ today, still open · ⚪️ before the member joined.
+- At **00:00 Tehran** the bot pins one 7-day status grid per group. It edits that same message automatically whenever a member posts a report or the admin excuses a day, then unpins/replaces it at the next midnight. Names are clickable and accompanied by IDs. The bot needs Telegram’s **Pin messages** permission for the pin action.
   Example for someone who joined 2 days ago, reported, skipped a day, and hasn't reported today: `⚪️⚪️⚪️⚪️🟢🔴⭕️`
 - `/flag` on a report: 3 flags from different members invalidate it. Admins can `/invalidate` directly.
 
@@ -82,7 +82,7 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - **`/dictionary <word>`** or reply to a message with `/dictionary` — the AI translates the word into **Persian, English, and German**, generates realistic distractors, and forwards it to admins for approval (`✅ Approve` / `❌ Reject`).
 - Approved words are served as **4-option quizzes** before report publishing (configurable daily limit via admin panel).
 - Wrong answers show the correct answer and **allow publishing** (quiz is not a blocker).
-- Admin panel shows pending suggestions with all three meanings and the suggester's name.
+- After a report is published, the user receives one grouped list of suggested words/phrases. They can select item numbers or enter custom phrases that must occur in the posted report (maximum five). Admins review one grouped submission per report from **Words suggested**; approved entries become quiz vocabulary.
 
 ### Help submenu (v2.3)
 - The main menu no longer contains separate FAQ or AI Support buttons.
@@ -94,6 +94,11 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - Admins receive it instantly with **Reply** and **Done** buttons, and it is stored in the **📥 Inbox** of the admin panel.
 - Replies are typed in the private chat with the bot and delivered to the user in their language, with a button to answer back.
 - Limit: 5 messages per user per hour. Text only.
+
+### AI Support audit log (v2.4)
+- Each successful AI Support exchange is saved with the user's name, Telegram ID, language, provider, question, answer and timestamp.
+- Users are told in the AI Support intro that conversations are saved for admin review and support improvements.
+- Admin panel → **FAQ/AI Logs** → **Download AI Q&A Logs** sends a UTF-8 CSV containing the latest 10,000 exchanges (or all records if fewer).
 
 ### Broadcast, backup, FAQ (v2.3)
 - **All private users**: admin panel → 📢 Broadcast → 👥 All private users. The preview shows the eligible recipient count; all configured admin IDs are excluded from recipients and the count.
@@ -348,6 +353,7 @@ npx wrangler deploy
     ├── seats.js         Seats, queue, invite links, reminders, missed days, localized deployment notices and delivery queues
     ├── db.js            D1 queries
     ├── logic.js         Dates, report rules, grid, streaks, leaderboard
+    ├── status.js        Pinned daily status report and in-place updates
     ├── i18n.js          fa / en / de texts, rules, FAQ, help and deployment notices
     ├── schema.js        Tables are created automatically at startup (generated from schema.sql)
     ├── replace.js       "Newest answer replaces the old one" helper
@@ -378,7 +384,9 @@ npx wrangler deploy
 | `deployment_notices` | One localized `/start` update notice per Worker version (v2.3) |
 | `announcement_drafts` | Latest 10 editable channel announcement drafts and published posts (v2.3) |
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
-| `report_drafts` | AI report drafts with preview stage (v2) |
+| `report_drafts` | AI report drafts, translation, explanations and vocabulary preview (v2.4) |
+| `report_word_batches` | One grouped user-selected word submission per report, awaiting admin review (v2.4) |
+| `ai_support_logs` | Downloadable AI Support questions and answers with user/provider metadata (v2.4) |
 | `dictionary_suggestions` | User-suggested words with fa/en/de meanings + distractors (v2) |
 | `quiz_questions` | 4-option vocabulary quizzes before report publishing (v2) |
 | `quiz_answers` | User quiz answers (correct/incorrect) (v2) |
@@ -387,6 +395,33 @@ npx wrangler deploy
 ---
 
 ## Changelog
+
+### v2.5.0 (conditional menu and Settings)
+- Added **Change level** to **Settings** as well as retaining the main-menu shortcut; the Settings level picker returns to Settings.
+- Actual level-group members no longer see **Queue position**.
+- Users waiting in the queue see **Queue position**, but not **Write report**, **My streak**, or **Leaderboard**.
+- **Write report**, **My streak**, and **Leaderboard** are shown to active group members who are not queued.
+- Main-menu visibility is derived from actual group membership and queue records, not only the user's saved level selection.
+
+
+### v2.4.1 (menu and onboarding UX)
+- After a user selects a level, **Write report** is the first, full-row main-menu action.
+- Removed the standalone **Today's theme** button; the current level group's theme and prompt are now shown when the user starts a report.
+- Moved reminder toggling and language selection into a dedicated **Settings** screen. Language changes return to Settings.
+- Moved **Contact admin** and **Rules** out of the main menu; both remain in Help.
+- The mandatory announcements-channel prompt and its “not joined” reminder now show English and Persian together, regardless of the user's selected language.
+
+
+### v2.4 (report workflow, live status and learning vocabulary)
+- **Translated report preview**: AI returns the revised German text and a faithful translation in the user's selected language (Persian, English or German). If translation is missing, a separate translation fallback/retry is attempted; confirmation stays unavailable until a translation is ready.
+- **Copy and iterative revision**: the German revision is sent in a Telegram `<pre>` block with the client's native copy control. “Revise with instructions” now uses the latest revised text, not the original draft.
+- **Length feedback before confirmation**: previews show source and revised character counts plus the group's minimum. The Confirm button is hidden until the revised report meets the minimum.
+- **Report attribution**: published reports show the author's clickable Telegram name and ID. `/flag` and `/invalidate` now resolve the actual report by its stored bot-message ID, not the bot account's Telegram sender ID.
+- **Live pinned status**: one daily status message is pinned per group at midnight Tehran, edited after each report or excuse, and replaced at the next midnight. The grid shows clickable member names and IDs.
+- **User-selected vocabulary**: after posting, the user gets one list of report-derived words/phrases, may select numbers or submit exact phrases from the report, and can suggest at most five. Persian/Arabic digits and separators are accepted.
+- **Grouped word review**: admins receive one notification per report and can review the whole list in one message. Approving a batch adds all entries to the quiz dictionary; rejecting marks the batch rejected.
+- **AI Support logging**: successful AI Support questions and answers are stored with user identity, language, provider and timestamp. Admins can download up to the latest 10,000 records as CSV (automatically reduced if needed to fit Telegram’s file limit) from FAQ/AI Logs. Users are informed about this logging in the AI Support intro.
+- **Database migrations**: add report translation, member first names, grouped report-word batches and AI Support audit logs. All changes are additive and included in `/backup`.
 
 ### v2.3 (AI, announcements, broadcast and deployment UX)
 - **AI diagnostics**: `/aitest` lists working providers first with ✅ and all failed/unconfigured providers below with ❌; provider errors remain sanitized.

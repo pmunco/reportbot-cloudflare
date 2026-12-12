@@ -227,3 +227,39 @@ CREATE TABLE IF NOT EXISTS announcement_drafts (
     posted_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_announcement_drafts_created ON announcement_drafts(id DESC);
+
+
+-- ===== v2.4: translated report previews, user-selected vocabulary batches, AI support audit log =====
+ALTER TABLE report_drafts ADD COLUMN translation TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS report_word_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    first_name TEXT,
+    chat_id INTEGER NOT NULL,
+    report_date TEXT NOT NULL,
+    report_text TEXT NOT NULL,
+    words TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    reviewed_at INTEGER,
+    reviewed_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_report_word_batches_status ON report_word_batches(status, id);
+
+CREATE TABLE IF NOT EXISTS ai_support_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    username TEXT,
+    first_name TEXT,
+    lang TEXT NOT NULL,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    provider TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_support_logs_created ON ai_support_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_support_logs_user ON ai_support_logs(user_id, created_at DESC);
+
+ALTER TABLE members ADD COLUMN first_name TEXT;

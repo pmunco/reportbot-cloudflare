@@ -301,11 +301,13 @@ ${instructions ? `The author requested these additional revision instructions: $
 TASKS:
 1. Provide the fully revised, natural German report.
 2. Explain the key mistakes in ${userLang}: for each significant error, explain what was wrong, the correction, and the grammar rule briefly. Focus on errors that change meaning or are common at this level.
-3. Identify 3-5 words/phrases the learner likely didn't know or got wrong. For each, provide: the German word/phrase, its meaning in ${userLang}, English, and Persian, and a brief context from the report.
+3. Translate the revised German report faithfully into ${userLang}. Preserve the writer's intended meaning; do not add details.
+4. Identify 3-5 useful German words/phrases that actually occur in the revised report. For each, provide meanings in Persian, English, and simple German, plus a short context copied from the report.
 
 Return ONLY JSON with this exact shape:
 {
   "revised": "German report",
+  "translation": "faithful translation of the revised report in ${userLang}",
   "feedback": "short encouraging feedback in ${userLang}",
   "related": true,
   "explanations": [
@@ -325,7 +327,7 @@ Input: ${word.slice(0, 120)}`;
 }
 
 export function translateMessagePrompt(text, targetLang) {
-  const langNames = { en: 'English', fa: 'Persian' };
+  const langNames = { en: 'English', fa: 'Persian', de: 'German' };
   const target = langNames[targetLang] || 'English';
   return `Translate the following text to ${target}. Preserve formatting, quotes, and tone. If the text is already in ${target}, return it as-is. Return ONLY JSON with this exact shape: {"translation": "translated text"}
 <text>${text.slice(0, 3000)}</text>`;
@@ -345,7 +347,8 @@ export async function reviseReport(env, details) {
   const vocabulary = Array.isArray(data.vocabulary) ? data.vocabulary.filter(e => e && ['german','meaning_fa','meaning_en','meaning_de'].every(k => typeof e[k] === 'string' && e[k].trim())).slice(0, 5).map(e => Object.fromEntries(['german','meaning_fa','meaning_en','meaning_de','context'].map(k => [k, String(e[k] || '').slice(0, 300)]))) : [];
   
   return { 
-    text: revised, 
+    text: revised,
+    translation: typeof data.translation === 'string' ? data.translation.trim().slice(0, 3500) : '',
     feedback: String(data.feedback || '').slice(0, 700), 
     related: data.related === true, 
     provider,
@@ -373,6 +376,30 @@ function normalizeWord(data, word) {
 export async function translateMessage(env, sourceText, targetLang) {
   const { data } = await generateJson(env, translateMessagePrompt(sourceText, targetLang), { validate: d => { if (typeof d.translation !== 'string' || !d.translation.trim()) throw new Error('missing translation'); } });
   return data.translation.trim();
+}
+
+export async function translateWords(env, words) {
+  const clean = [...new Set((words || []).map(x => String(x || '').trim()).filter(Boolean))].slice(0, 5);
+  if (!clean.length) return [];
+  const prompt = `You are a German vocabulary teacher. Translate each exact German word or phrase into Persian, English, and a simple German definition. Include the article for nouns. For each language, provide exactly three plausible but clearly incorrect quiz distractors. Do not invent a different German expression. Return ONLY JSON:
+{"items":[{"word":"exact German item","fa":"Persian meaning","en":"English meaning","de":"simple German definition","wrong_fa":["","",""],"wrong_en":["","",""],"wrong_de":["","","" ]}]}
+Items: ${JSON.stringify(clean)}`;
+  const { data } = await generateJson(env, prompt, {
+    validate: d => {
+      if (!Array.isArray(d.items) || d.items.length !== clean.length) throw new Error('invalid vocabulary batch');
+      for (const word of clean) {
+        const item = d.items.find(x => String(x?.word || '').trim().toLocaleLowerCase() === word.toLocaleLowerCase());
+        if (!item) throw new Error(`missing vocabulary item: ${word}`);
+        normalizeWord({ word: item.word, fa: item.fa, en: item.en, de: item.de,
+          wrong_fa: item.wrong_fa, wrong_en: item.wrong_en, wrong_de: item.wrong_de }, word);
+      }
+    },
+  });
+  return clean.map(word => {
+    const item = data.items.find(x => String(x.word).trim().toLocaleLowerCase() === word.toLocaleLowerCase());
+    const normalized = normalizeWord(item, word);
+    return { ...normalized, context: '' };
+  });
 }
 
 export async function makeTheme(env, level) {

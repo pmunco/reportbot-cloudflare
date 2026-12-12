@@ -35,7 +35,14 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS group_broadcasts (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    text TEXT NOT NULL,\n    chat_ids TEXT NOT NULL,\n    admin_id INTEGER,\n    created_at INTEGER NOT NULL,\n    status TEXT NOT NULL DEFAULT 'running',\n    last_index INTEGER NOT NULL DEFAULT 0,\n    total INTEGER NOT NULL DEFAULT 0,\n    sent INTEGER NOT NULL DEFAULT 0,\n    failed INTEGER NOT NULL DEFAULT 0\n)",
   "CREATE TABLE IF NOT EXISTS deployment_notices (\n    version_id TEXT PRIMARY KEY,\n    created_at INTEGER NOT NULL,\n    last_user_id INTEGER NOT NULL DEFAULT 0,\n    total INTEGER NOT NULL DEFAULT 0,\n    sent INTEGER NOT NULL DEFAULT 0,\n    failed INTEGER NOT NULL DEFAULT 0,\n    status TEXT NOT NULL DEFAULT 'running'\n)",
   "CREATE TABLE IF NOT EXISTS announcement_drafts (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    slug TEXT NOT NULL UNIQUE,\n    title TEXT NOT NULL,\n    text TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'draft',\n    provider TEXT,\n    channel_message_id INTEGER,\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL,\n    posted_at INTEGER\n)",
-  "CREATE INDEX IF NOT EXISTS idx_announcement_drafts_created ON announcement_drafts(id DESC)"
+  "CREATE INDEX IF NOT EXISTS idx_announcement_drafts_created ON announcement_drafts(id DESC)",
+  "ALTER TABLE report_drafts ADD COLUMN translation TEXT NOT NULL DEFAULT ''",
+  "CREATE TABLE IF NOT EXISTS report_word_batches (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    user_id INTEGER NOT NULL,\n    username TEXT,\n    first_name TEXT,\n    chat_id INTEGER NOT NULL,\n    report_date TEXT NOT NULL,\n    report_text TEXT NOT NULL,\n    words TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending',\n    created_at INTEGER NOT NULL,\n    reviewed_at INTEGER,\n    reviewed_by INTEGER\n)",
+  "CREATE INDEX IF NOT EXISTS idx_report_word_batches_status ON report_word_batches(status, id)",
+  "CREATE TABLE IF NOT EXISTS ai_support_logs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    user_id INTEGER NOT NULL,\n    username TEXT,\n    first_name TEXT,\n    lang TEXT NOT NULL,\n    question TEXT NOT NULL,\n    answer TEXT NOT NULL,\n    provider TEXT,\n    created_at INTEGER NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS idx_ai_support_logs_created ON ai_support_logs(created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_ai_support_logs_user ON ai_support_logs(user_id, created_at DESC)",
+  "ALTER TABLE members ADD COLUMN first_name TEXT"
 ];
 
 const initialized = new WeakMap();

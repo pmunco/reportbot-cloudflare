@@ -1,4 +1,4 @@
-import { InlineKeyboard } from 'grammy';
+import { InlineKeyboard, InputFile } from 'grammy';
 import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
@@ -7,6 +7,7 @@ import * as ai from './ai.js';
 import { t, helpText, LANGS, getDefaultRules } from './i18n.js';
 import { replaceMessage } from './replace.js';
 import { buildBackupSql, backupFile } from './backup.js';
+import { refreshDailyStatus } from './status.js';
 
 const { LEVELS, levelLabel } = seats;
 
@@ -14,6 +15,19 @@ const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').re
 const SUPPORT_WINDOW = 1800;   // seconds a user has to type the support message
 const REPLY_WINDOW = 900;      // seconds an admin has to type a reply
 const BCAST_WINDOW = 900;      // seconds an admin has to type the broadcast text
+
+export function getMainMenuVisibility({ hasLevel, isMember, isQueued }) {
+  const member = Boolean(isMember);
+  const queued = Boolean(isQueued);
+  return {
+    showChooseLevel: !hasLevel,
+    showChangeLevel: Boolean(hasLevel),
+    showWriteReport: member && !queued,
+    showQueuePosition: !member,
+    showStreak: member && !queued,
+    showLeaderboard: member && !queued,
+  };
+}
 
 export function registerPrivate(bot, env, learning) {
   const ANNOUNCE_CHANNEL = env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL;
@@ -37,13 +51,13 @@ export function registerPrivate(bot, env, learning) {
       .catch((err) => console.error('show failed', err));
   }
 
-  const backKb = (lang) => new InlineKeyboard().text(t(lang, 'b_back'), 'menu');
+  const backKb = (lang, backTo = 'menu') => new InlineKeyboard().text(t(lang, 'b_back'), backTo);
   const withNote = (note, text) => (note ? `${note}\n\n${text}` : text);
 
-  function showLang(ctx, withBack = false, lang = 'en') {
+  function showLang(ctx, withBack = false, lang = 'en', backTo = 'menu') {
     const kb = new InlineKeyboard();
     for (const [code, name] of Object.entries(LANGS)) kb.text(name, `lang:${code}`);
-    if (withBack) kb.row().text(t(lang, 'b_back'), 'menu');
+    if (withBack) kb.row().text(t(lang, 'b_back'), backTo);
     return show(ctx, t('en', 'pick_lang'), kb);
   }
 
@@ -58,21 +72,42 @@ export function registerPrivate(bot, env, learning) {
   }
 
   async function showMenu(ctx, user, note = '') {
-    await Promise.all(['ai_support_', 'report_mode_', 'support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
+    await Promise.all(['ai_support_', 'report_mode_', 'support_', 'report_words_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     const lang = user.lang;
+    const [groups, queueRow] = await Promise.all([
+      db.getUserGroups(env.DB, user.user_id),
+      db.getQueueRow(env.DB, user.user_id),
+    ]);
+    const visibility = getMainMenuVisibility({
+      hasLevel: Boolean(user.level),
+      isMember: groups.length > 0,
+      isQueued: Boolean(queueRow),
+    });
     const kb = new InlineKeyboard();
-    if (user.level) kb.text(t(lang, 'b_change'), 'chg');
-    else kb.text(t(lang, 'b_level'), 'lvl');
-    kb.text(t(lang, 'b_queue'), 'qpos').row();
-    kb.text(t(lang, 'b_streak'), 'streak').text(t(lang, 'b_lb'), 'lb').row();
-    kb.text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem')
-      .text(t(lang, 'b_lang'), 'langmenu').row();
-    // Main menu keeps support entry points grouped under Help.
-    kb.text(t(lang, 'b_report'), 'r:start').text(t(lang, 'b_theme'), 'r:theme').row();
-    kb.text(t(lang, 'b_support'), 'sup').text(t(lang, 'b_rules'), 'rules').row();
-    kb.text(t(lang, 'b_help'), 'help').row();
+
+    // Report and group-stat actions are reserved for active members who are not queued.
+    if (visibility.showWriteReport) kb.text(t(lang, 'b_report'), 'r:start').row();
+
+    if (visibility.showChooseLevel) kb.text(t(lang, 'b_level'), 'lvl');
+    else if (visibility.showChangeLevel) kb.text(t(lang, 'b_change'), 'chg');
+    if (visibility.showQueuePosition) kb.text(t(lang, 'b_queue'), 'qpos').row();
+    else if (visibility.showChooseLevel || visibility.showChangeLevel) kb.row();
+    if (visibility.showStreak && visibility.showLeaderboard) {
+      kb.text(t(lang, 'b_streak'), 'streak').text(t(lang, 'b_lb'), 'lb').row();
+    }
+    kb.text(t(lang, 'b_settings'), 'settings').text(t(lang, 'b_help'), 'help').row();
     if (isAdmin(ctx.from.id)) kb.text('🛠 Admin panel', 'a:menu').row();
     return show(ctx, withNote(note, t(lang, 'menu')), kb);
+  }
+
+  async function showSettings(ctx, user, note = '') {
+    const lang = user.lang || 'en';
+    const kb = new InlineKeyboard()
+      .text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem').row()
+      .text(t(lang, 'b_lang'), 'langmenu').row();
+    if (user.level) kb.text(t(lang, 'b_change'), 'chg_settings').row();
+    kb.text(t(lang, 'b_back'), 'menu');
+    return show(ctx, withNote(note, t(lang, 'settings_title')), kb);
   }
 
   async function showHelpMenu(ctx, lang) {
@@ -111,7 +146,7 @@ export function registerPrivate(bot, env, learning) {
       .url(t(user.lang, 'b_join_channel'), `https://t.me/${String(env.ANNOUNCE_CHANNEL_USERNAME || seats.ANNOUNCE_CHANNEL).replace('@', '')}`)
       .row()
       .text(t(user.lang, 'b_confirm_channel'), 'channel:confirm');
-    const text = note ? `${note}\n\n${t(user.lang, 'channel_join_title')}\n\n${t(user.lang, 'channel_join_text')}` : `${t(user.lang, 'channel_join_title')}\n\n${t(user.lang, 'channel_join_text')}`;
+    const text = note ? `${note}\n\n${t(user.lang, 'channel_join_bilingual')}` : t(user.lang, 'channel_join_bilingual');
     return show(ctx, text, kb);
   }
 
@@ -122,10 +157,10 @@ export function registerPrivate(bot, env, learning) {
     return fn(ctx, user, user.lang);
   };
 
-  function levelKb(prefix, lang) {
+  function levelKb(prefix, lang, backTo = 'menu') {
     const kb = new InlineKeyboard();
     for (const [k, label] of Object.entries(LEVELS)) kb.text(label, `${prefix}:${k}`);
-    kb.row().text(t(lang, 'b_back'), 'menu');
+    kb.row().text(t(lang, 'b_back'), backTo);
     return kb;
   }
 
@@ -143,14 +178,20 @@ export function registerPrivate(bot, env, learning) {
     }
   }
 
-  const denyAdmin = (ctx) => ctx.reply(
-    `⛔ Admin only.\nYour Telegram ID: ${ctx.from.id}\n` +
-    '(If this is you: set the ADMIN_ID secret to this number and redeploy.)');
+  const denyAdmin = (ctx) => {
+    const name = ctx.from.first_name || ctx.from.username || `User ${ctx.from.id}`;
+    return ctx.reply(
+      `⛔ Admin only.\nYour account: <a href="tg://user?id=${Number(ctx.from.id)}">${escHtml(name)}</a> (ID <code>${Number(ctx.from.id)}</code>)\n` +
+      '(If this is you: set the ADMIN_ID secret to this number and redeploy.)', { parse_mode: 'HTML' });
+  };
 
   // ---------- commands that work everywhere ----------
   bot.command('id', async (ctx) => {
     if (!ctx.from) return;
-    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(`Your Telegram ID: ${ctx.from.id}`));
+    const name = ctx.from.first_name || ctx.from.username || `User ${ctx.from.id}`;
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'note', () => ctx.reply(
+      `Your account: <a href="tg://user?id=${Number(ctx.from.id)}">${escHtml(name)}</a> (ID <code>${Number(ctx.from.id)}</code>)`,
+      { parse_mode: 'HTML' }));
   });
 
   async function dmThenNote(ctx, lang, sendFn) {
@@ -283,7 +324,9 @@ export function registerPrivate(bot, env, learning) {
     // Check channel membership after rules
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) return showChannelJoin(ctx, user, note);
-    if (!user.rules_ok) return showRules(ctx, user, true, note);
+    const returnTo = await db.getState(env.DB, 0, `lang_return_${user.user_id}`);
+    await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
+    if (returnTo === 'settings') return showSettings(ctx, user, note);
     return showMenu(ctx, user, note);
   });
 
@@ -301,7 +344,7 @@ export function registerPrivate(bot, env, learning) {
     if (!user.lang) return showLang(ctx);
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) {
-      return show(ctx, t(user.lang, 'channel_not_joined'), new InlineKeyboard()
+      return show(ctx, t(user.lang, 'channel_not_joined_bilingual'), new InlineKeyboard()
         .url(t(user.lang, 'b_join_channel'), `https://t.me/${String(env.ANNOUNCE_CHANNEL_USERNAME || seats.ANNOUNCE_CHANNEL).replace('@', '')}`)
         .row()
         .text(t(user.lang, 'b_confirm_channel'), 'channel:confirm'));
@@ -311,13 +354,16 @@ export function registerPrivate(bot, env, learning) {
     return showMenu(ctx, user);
   });
 
-  bot.callbackQuery('langmenu', async (ctx) => {
-    await ctx.answerCallbackQuery().catch(() => {});
-    const user = await getUser(ctx);
-    return showLang(ctx, !!(user.lang && user.rules_ok), user.lang || 'en');
-  });
+  bot.callbackQuery('langmenu', guarded(async (ctx, user, lang) => {
+    await db.setState(env.DB, 0, `lang_return_${user.user_id}`, 'settings');
+    return showLang(ctx, true, lang, 'settings');
+  }));
 
   bot.callbackQuery('menu', guarded((ctx, user) => showMenu(ctx, user)));
+  bot.callbackQuery('settings', guarded(async (ctx, user) => {
+    await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
+    return showSettings(ctx, user);
+  }));
   bot.callbackQuery('rules', guarded((ctx, user) => showRules(ctx, user, false)));
   bot.callbackQuery('faq', guarded(async (ctx, user, lang) => {
     const faq = await db.getFAQ(env.DB);
@@ -359,7 +405,7 @@ export function registerPrivate(bot, env, learning) {
       .text(t(lang, 'b_clear_chat'), 'ai_support:clear')
       .row()
       .text(t(lang, 'b_back'), 'help');
-    await Promise.all(['report_mode_', 'support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
+    await Promise.all(['report_mode_', 'support_', 'report_words_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     // Set state to enable AI support chat mode
     await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
     return show(ctx, `${t(lang, 'ai_support_title')}\n\n${t(lang, 'ai_support_prompt')}`, kb);
@@ -391,21 +437,27 @@ export function registerPrivate(bot, env, learning) {
   }));
 
   // ---------- level change (once a week) ----------
-  bot.callbackQuery('chg', guarded(async (ctx, user, lang) => {
-    if (!user.level) return show(ctx, t(lang, 'change_no_level'), backKb(lang));
+  async function openChangeLevel(ctx, user, lang, backTo, prefix) {
+    if (!user.level) return show(ctx, t(lang, 'change_no_level'), backKb(lang, backTo));
     const wait = user.last_level_change + seats.WEEK - seats.nowSec();
     if (wait > 0) {
-      return show(ctx, t(lang, 'change_wait', { days: Math.ceil(wait / 86400) }), backKb(lang));
+      return show(ctx, t(lang, 'change_wait', { days: Math.ceil(wait / 86400) }), backKb(lang, backTo));
     }
-    return show(ctx, t(lang, 'pick_new_level'), levelKb('chg', lang));
-  }));
+    return show(ctx, t(lang, 'pick_new_level'), levelKb(prefix, lang, backTo));
+  }
 
-  bot.callbackQuery(/^chg:(A2|B1|B2C1)$/, guarded(async (ctx, user, lang) => {
-    const level = ctx.match[1];
-    if (!user.level) return show(ctx, t(lang, 'change_no_level'), backKb(lang));
+  bot.callbackQuery('chg', guarded((ctx, user, lang) =>
+    openChangeLevel(ctx, user, lang, 'menu', 'chg')));
+  bot.callbackQuery('chg_settings', guarded((ctx, user, lang) =>
+    openChangeLevel(ctx, user, lang, 'settings', 'chgset')));
+
+  bot.callbackQuery(/^chg(set)?:((?:A2)|(?:B1)|(?:B2C1))$/, guarded(async (ctx, user, lang) => {
+    const backTo = ctx.match[1] === 'set' ? 'settings' : 'menu';
+    const level = ctx.match[2];
+    if (!user.level) return show(ctx, t(lang, 'change_no_level'), backKb(lang, backTo));
     const wait = user.last_level_change + seats.WEEK - seats.nowSec();
-    if (wait > 0) return show(ctx, t(lang, 'change_wait', { days: Math.ceil(wait / 86400) }), backKb(lang));
-    if (level === user.level) return show(ctx, t(lang, 'change_same'), backKb(lang));
+    if (wait > 0) return show(ctx, t(lang, 'change_wait', { days: Math.ceil(wait / 86400) }), backKb(lang, backTo));
+    if (level === user.level) return show(ctx, t(lang, 'change_same'), backKb(lang, backTo));
 
     await seats.cancelUserSeat(bot, env, user.user_id);
     await db.updateUser(env.DB, user.user_id, { level, last_level_change: seats.nowSec() });
@@ -486,12 +538,12 @@ export function registerPrivate(bot, env, learning) {
   bot.callbackQuery('rem', guarded(async (ctx, user, lang) => {
     const reminders = user.reminders ? 0 : 1;
     await db.updateUser(env.DB, user.user_id, { reminders });
-    return showMenu(ctx, { ...user, reminders }, t(lang, reminders ? 'rem_on' : 'rem_off'));
+    return showSettings(ctx, { ...user, reminders }, t(lang, reminders ? 'rem_on' : 'rem_off'));
   }));
 
   // ---------- contact admin (support inbox) ----------
   async function askSupport(ctx, user, lang) {
-    await Promise.all(['report_mode_', 'ai_support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
+    await Promise.all(['report_mode_', 'ai_support_', 'report_words_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     await db.setState(env.DB, 0, `support_${user.user_id}`, String(seats.nowSec()));
     const kb = new InlineKeyboard().text(t(lang, 'b_cancel'), 'sup:cancel');
     return show(ctx, t(lang, 'sup_ask'), kb);
@@ -523,13 +575,14 @@ export function registerPrivate(bot, env, learning) {
     const body = text.slice(0, 3500);
     const id = await db.addSupportMessage(env.DB, user, body, seats.nowSec());
 
-    const who = `${user.first_name || ''} ${user.username ? '@' + user.username : ''}`.trim() || 'user';
+    const who = user.first_name || user.username || `User ${user.user_id}`;
+    const whoHtml = `<a href="tg://user?id=${Number(user.user_id)}">${escHtml(who)}</a> (ID <code>${Number(user.user_id)}</code>)`;
     const kb = new InlineKeyboard().text('💬 Reply', `a:rp:${id}`).text('✅ Done', `a:dn:${id}`);
     let delivered = 0;
     for (const adminId of seats.adminIds(env)) {
       try {
         await bot.api.sendMessage(adminId,
-          `📩 New message #${id}\nFrom: ${who} (ID ${user.user_id}, ${lang})\n\n${body}`, { reply_markup: kb });
+          `📩 New message #${id}\nFrom: ${whoHtml} · ${escHtml(lang)}\n\n${escHtml(body)}`, { reply_markup: kb, parse_mode: 'HTML' });
         delivered++;
       } catch (e) { console.error('support notify failed for', adminId, e?.description || e); }
     }
@@ -757,7 +810,12 @@ export function registerPrivate(bot, env, learning) {
         const userLevel = user.level || null;
         
         // Call Groq
-        const { response } = await ai.groqSupportChat(env, user.lang, userLevel, user.user_id, text, faq, channelMessages, history);
+        const { response, provider } = await ai.groqSupportChat(env, user.lang, userLevel, user.user_id, text, faq, channelMessages, history);
+        // Persist the answer the user actually receives (best-effort; logging must not block support).
+        const logSupportAnswer = async (answer) => {
+          try { await db.addAiSupportLog(env.DB, { user_id: user.user_id, username: user.username, first_name: user.first_name, lang: user.lang, question: text, answer, provider, created_at: seats.nowSec() }); }
+          catch (logError) { console.error('AI Support audit log failed', logError?.message || logError); }
+        };
         
         // Check for abuse (prompt injection, harmful content)
         const abuse = ai.detectAbuse(text, response);
@@ -770,13 +828,15 @@ export function registerPrivate(bot, env, learning) {
         if (abuse.detected) {
           await db.logGroqAbuse(env.DB, user.user_id, text, response, abuse.reason);
           shouldNotifyAdmin = true;
-          adminNote = `🚨 ABUSE DETECTED\nUser: ${user.user_id} (@${user.username || 'none'})\nReason: ${abuse.reason}\nUser msg: ${text.slice(0, 200)}\nBot response: ${response.slice(0, 200)}`;
+          const displayName = user.first_name || user.username || `User ${user.user_id}`;
+          adminNote = `🚨 <b>ABUSE DETECTED</b>\nUser: <a href="tg://user?id=${Number(user.user_id)}">${escHtml(displayName)}</a> (ID <code>${Number(user.user_id)}</code>)\nReason: ${escHtml(abuse.reason)}\nUser msg: ${escHtml(text.slice(0, 200))}\nBot response: ${escHtml(response.slice(0, 200))}`;
         }
         
         if (offTopic.detected) {
           await db.logGroqAbuse(env.DB, user.user_id, text, response, 'off_topic: ' + offTopic.reason);
           shouldNotifyAdmin = true;
-          adminNote = `📋 OFF-TOPIC DETECTED\nUser: ${user.user_id} (@${user.username || 'none'})\nReason: ${offTopic.reason}\nUser msg: ${text.slice(0, 200)}\nBot response: ${response.slice(0, 200)}`;
+          const displayName = user.first_name || user.username || `User ${user.user_id}`;
+          adminNote = `📋 <b>OFF-TOPIC DETECTED</b>\nUser: <a href="tg://user?id=${Number(user.user_id)}">${escHtml(displayName)}</a> (ID <code>${Number(user.user_id)}</code>)\nReason: ${escHtml(offTopic.reason)}\nUser msg: ${escHtml(text.slice(0, 200))}\nBot response: ${escHtml(response.slice(0, 200))}`;
         }
         
         if (shouldNotifyAdmin) {
@@ -788,7 +848,7 @@ export function registerPrivate(bot, env, learning) {
                 .text('⚠️ Warn Only', `a:ai:warn:${user.user_id}`)
                 .row()
                 .text('✅ Dismiss', `a:ai:dismiss:${user.user_id}`);
-              await bot.api.sendMessage(adminId, adminNote, { reply_markup: kb });
+              await bot.api.sendMessage(adminId, adminNote, { reply_markup: kb, parse_mode: 'HTML' });
             } catch (e) { console.error('Admin notify failed', adminId, e); }
           }
           
@@ -799,13 +859,12 @@ export function registerPrivate(bot, env, learning) {
               .text(t(user.lang, 'b_ai_support'), 'ai_support')
               .row()
               .text(t(user.lang, 'b_back'), 'menu');
-            return show(ctx, 
-              '🤔 این سوال خارج از حوزه ربات و یادگیری آلمانی به نظر می‌رسد.\n' +
+            const userAnswer = '🤔 این سوال خارج از حوزه ربات و یادگیری آلمانی به نظر می‌رسد.\n' +
               'من فقط در مورد: گزارش‌نویسی، کویزها، تم‌ها، واژگان، سطوح، صف، دعوت‌ها، استریک، قوانین، و آموزش آلمانی می‌توانم کمک کنم.\n\n' +
               'اگر سوالی در این موارد داری، با کمال میل پاسخ می‌دهم! 😊\n\n' +
-              'یا می‌توانی مستقیماً با ادمین تماس بگیری.',
-              kb
-            );
+              'یا می‌توانی مستقیماً با ادمین تماس بگیری.';
+            await logSupportAnswer(userAnswer);
+            return show(ctx, userAnswer, kb);
           }
           
           if (abuse.detected) {
@@ -813,16 +872,16 @@ export function registerPrivate(bot, env, learning) {
               .text(t(user.lang, 'b_contact_admin'), 'sup')
               .row()
               .text(t(user.lang, 'b_back'), 'menu');
-            return show(ctx, 
-              '⚠️ پیام شما حاوی محتوایی است که با سیاست‌های استفاده همخوانی ندارد.\n' +
+            const userAnswer = '⚠️ پیام شما حاوی محتوایی است که با سیاست‌های استفاده همخوانی ندارد.\n' +
               'ادمین اطلاع یافت و تصمیم می‌گیرد.\n\n' +
-              'می‌توانی در صورت نیاز با ادمین تماس بگیری.',
-              kb
-            );
+              'می‌توانی در صورت نیاز با ادمین تماس بگیری.';
+            await logSupportAnswer(userAnswer);
+            return show(ctx, userAnswer, kb);
           }
         }
         
-        // Save to history
+        // Save the normal AI answer to the downloadable audit log and conversation history.
+        await logSupportAnswer(response);
         await db.addGroqChatMessage(env.DB, user.user_id, 'user', text);
         await db.addGroqChatMessage(env.DB, user.user_id, 'assistant', response);
         
@@ -859,6 +918,7 @@ export function registerPrivate(bot, env, learning) {
   async function showAdminMenu(ctx, note = '') {
     const open = await db.countOpenSupport(env.DB);
     const dictPending = await db.countPendingDictionary(env.DB);
+    const wordBatches = await db.countPendingReportWordBatches(env.DB);
     const quizLimit = await db.getQuizDailyLimit(env.DB);
     const kb = new InlineKeyboard()
       .text(`📥 Inbox (${open})`, 'a:inb').text('📢 Broadcast', 'a:bc').row()
@@ -866,6 +926,7 @@ export function registerPrivate(bot, env, learning) {
       .text('✏️ Character limit', 'a:lim').text('🟡 Excuse member', 'a:exc').row()
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
       .text(`📚 Dictionary (${dictPending})`, 'a:dict').text(`🎯 Quiz limit: ${quizLimit}`, 'a:quiz').row()
+      .text(`📥 Words suggested (${wordBatches})`, 'a:words').row()
       .text('📣 Announcements', 'a:ann').text('📋 FAQ/AI Logs', 'a:faq').row()
       .text('🧪 AI connection test', 'a:aitest').text('📚 Vocabulary', 'a:vocab').row()
       .text('✏️ Edit Rules', 'a:rules').text('⚙️ Texts & Settings', 'a:texts').row()
@@ -1139,11 +1200,12 @@ export function registerPrivate(bot, env, learning) {
         const kb = new InlineKeyboard().text('✖️ Cancel', 'a:rc');
         return ctx.reply(`✏️ Write your reply to ${msg.first_name || msg.user_id} (#${msg.id}) now:`, { reply_markup: kb });
       }
-      const who = `${msg.first_name || ''} ${msg.username ? '@' + msg.username : ''}`.trim() || msg.user_id;
+      const who = msg.first_name || msg.username || `User ${msg.user_id}`;
+      const whoHtml = `<a href="tg://user?id=${Number(msg.user_id)}">${escHtml(who)}</a> (ID <code>${Number(msg.user_id)}</code>)`;
       const kb = new InlineKeyboard()
         .text('💬 Reply', `a:rp:${msg.id}`).text('✅ Done', `a:dn:${msg.id}`).row()
         .text('⬅️ Inbox', 'a:inb');
-      return show(ctx, `📩 #${msg.id} · ${who} (ID ${msg.user_id}) · ${msg.status}\n\n${msg.text}`, kb);
+      return show(ctx, `📩 #${msg.id} · ${whoHtml} · ${msg.status}\n\n${escHtml(msg.text)}`, kb, { parse_mode: 'HTML' });
     }
 
     if (act === 'rc') {
@@ -1237,7 +1299,10 @@ export function registerPrivate(bot, env, learning) {
     if (act === 'ed') {
       const date = DateTime.fromISO(logic.todayTehran()).minus({ days: Number(c) }).toISODate();
       await db.addExcuse(env.DB, Number(a), Number(b), date);
-      return show(ctx, `🟡 Excused user ${b} for ${date}. ✅`, new InlineKeyboard().text('⬅️ Admin panel', 'a:menu'));
+      await refreshDailyStatus(bot, env.DB, Number(a)).catch(e => console.error('daily status refresh after excuse failed', e?.message || e));
+      const excusedUser = await db.getUser(env.DB, Number(b));
+      const excusedName = excusedUser?.first_name || excusedUser?.username || `User ${b}`;
+      return show(ctx, `🟡 Excused <a href="tg://user?id=${Number(b)}">${escHtml(excusedName)}</a> (ID <code>${Number(b)}</code>) for ${date}. ✅`, new InlineKeyboard().text('⬅️ Admin panel', 'a:menu'), { parse_mode: 'HTML' });
     }
 
     // ---- dictionary moderation ----
@@ -1263,7 +1328,8 @@ export function registerPrivate(bot, env, learning) {
       if (!s) return show(ctx, '❌ Not found.', new InlineKeyboard().text('📚 Dictionary', 'a:dict'));
       // Fetch user details for display
       const suggester = await db.getUser(env.DB, s.user_id);
-      const suggesterName = suggester ? (suggester.username || suggester.first_name || s.user_id) : String(s.user_id);
+      const suggesterName = suggester ? (suggester.first_name || suggester.username || `User ${s.user_id}`) : `User ${s.user_id}`;
+      const suggesterHtml = `<a href="tg://user?id=${Number(s.user_id)}">${escHtml(suggesterName)}</a> (ID <code>${Number(s.user_id)}</code>)`;
       const kb = new InlineKeyboard()
         .text('✅ Approve', `a:dy:${s.id}`).text('❌ Reject', `a:dx:${s.id}`).row()
         .text('⬅️ Back', 'a:dict');
@@ -1353,6 +1419,55 @@ export function registerPrivate(bot, env, learning) {
       }
     }
 
+    // ---- grouped report-word suggestions from users ----
+    if (act === 'words') {
+      const batches = await db.listPendingReportWordBatches(env.DB, 20);
+      const kb = new InlineKeyboard();
+      for (const batch of batches) {
+        let words = [];
+        try { words = JSON.parse(batch.words || '[]'); } catch {}
+        const name = batch.first_name || batch.username || `User ${batch.user_id}`;
+        kb.text(`👤 ${name} · ${batch.report_date} · ${words.length} words`.slice(0, 60), `a:wordbatch:${batch.id}`).row();
+      }
+      kb.text('⬅️ Admin panel', 'a:menu');
+      return show(ctx, batches.length ? `📥 Words suggested by users\n\n${batches.length} pending report submission(s). Each report is grouped into one review message.` : '📥 No pending user word suggestions.', kb);
+    }
+
+    if (act === 'wordbatch') {
+      const batch = await db.getReportWordBatch(env.DB, Number(a));
+      if (!batch || batch.status !== 'pending') return show(ctx, 'This word submission is no longer pending.', new InlineKeyboard().text('📥 Word suggestions', 'a:words'));
+      let words = [];
+      try { words = JSON.parse(batch.words || '[]'); } catch {}
+      const name = batch.first_name || batch.username || `User ${batch.user_id}`;
+      const who = `<a href="tg://user?id=${Number(batch.user_id)}">${escHtml(name)}</a> (ID: <code>${Number(batch.user_id)}</code>)`;
+      const body = `<b>📥 Words suggested by user</b>\n\n👤 ${who}\n📅 ${escHtml(batch.report_date)}\n\n` +
+        words.map((w, i) => `${i + 1}. <b>${escHtml(w.word)}</b>\n   🇮🇷 ${escHtml(w.fa)}\n   🇬🇧 ${escHtml(w.en)}\n   🇩🇪 ${escHtml(w.de)}\n   <i>${escHtml(w.context || '')}</i>`).join('\n\n');
+      const kb = new InlineKeyboard()
+        .text('✅ Approve all', `a:wordapprove:${batch.id}`)
+        .text('❌ Reject all', `a:wordreject:${batch.id}`).row()
+        .text('⬅️ Word suggestions', 'a:words');
+      return show(ctx, body, kb, { parse_mode: 'HTML', disable_web_page_preview: true });
+    }
+
+    if (act === 'wordapprove' || act === 'wordreject') {
+      const batch = await db.getReportWordBatch(env.DB, Number(a));
+      if (!batch || batch.status !== 'pending') return show(ctx, 'This word submission is no longer pending.', new InlineKeyboard().text('📥 Word suggestions', 'a:words'));
+      if (act === 'wordapprove') {
+        let words = [];
+        try { words = JSON.parse(batch.words || '[]'); } catch {}
+        for (const word of words) {
+          await db.addDictionarySuggestion(env.DB, batch.user_id, {
+            word: word.word, fa: word.fa, en: word.en, de: word.de,
+            wrong_fa: word.wrong_fa || [], wrong_en: word.wrong_en || [], wrong_de: word.wrong_de || [],
+          }, seats.nowSec(), 'approved');
+        }
+        await db.setReportWordBatchStatus(env.DB, batch.id, 'approved', ctx.from.id, seats.nowSec());
+        return show(ctx, `✅ Approved ${words.length} word(s) from ${batch.first_name || batch.username || batch.user_id}. They are now available for vocabulary quizzes.`, new InlineKeyboard().text('📥 Word suggestions', 'a:words'));
+      }
+      await db.setReportWordBatchStatus(env.DB, batch.id, 'rejected', ctx.from.id, seats.nowSec());
+      return show(ctx, `❌ Word suggestions from ${batch.first_name || batch.username || batch.user_id} rejected.`, new InlineKeyboard().text('📥 Word suggestions', 'a:words'));
+    }
+
     // ---- FAQ Management ----
     if (act === 'faq' && !a) {
       const faq = await db.getFAQ(env.DB);
@@ -1364,6 +1479,7 @@ export function registerPrivate(bot, env, learning) {
       }
       kb.text('➕ Add FAQ', 'a:faq:add').row();
       kb.text('📋 Groq Abuse Logs', 'a:faq:logs').row();
+      kb.text('📥 Download AI Q&A Logs', 'a:faq:download').row();
       kb.text('🚫 Banned Users', 'a:faq:banned').row();
       kb.text('⬅️ Admin panel', 'a:menu');
       let text = '📋 FAQ Management\n\n';
@@ -1415,45 +1531,79 @@ export function registerPrivate(bot, env, learning) {
       return showAdminMenu(ctx, '✅ FAQ entry deleted.');
     }
 
+    if (act === 'faq' && a === 'download') {
+      const logs = await db.getAiSupportLogs(env.DB, 10000);
+      if (!logs.length) return show(ctx, 'No AI Support questions have been logged yet.', new InlineKeyboard().text('⬅️ Back', 'a:faq'));
+      const columns = ['id', 'created_at_utc', 'user_id', 'name', 'username', 'language', 'provider', 'question', 'answer'];
+      const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+      const encoder = new TextEncoder();
+      let selected = logs.slice(0, 10000);
+      let bytes;
+      do {
+        const rows = selected.slice().reverse().map(row => [
+          row.id, new Date(Number(row.created_at) * 1000).toISOString(), row.user_id,
+          row.first_name || row.username || `User ${row.user_id}`, row.username || '', row.lang,
+          row.provider || '', row.question, row.answer,
+        ]);
+        const csv = '\uFEFF' + [columns, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
+        bytes = encoder.encode(csv);
+        if (bytes.byteLength <= 45 * 1024 * 1024 || selected.length <= 1) break;
+        selected = selected.slice(0, Math.max(1, Math.floor(selected.length / 2)));
+      } while (true);
+      if (bytes.byteLength > 45 * 1024 * 1024) return show(ctx, 'The export is too large to send as one Telegram file. Please export again after reducing the log size.', new InlineKeyboard().text('⬅️ Back', 'a:faq'));
+      const file = new InputFile(bytes, `reportbot-ai-support-logs-${new Date().toISOString().slice(0, 10)}.csv`);
+      await ctx.replyWithDocument(file, { caption: `📥 AI Support Q&A log · ${selected.length} latest records. Includes user names, IDs, language, provider, questions and answers.` });
+      return show(ctx, '✅ AI Support log exported as CSV.', new InlineKeyboard().text('⬅️ FAQ / AI Logs', 'a:faq'));
+    }
+
     // ---- Groq Abuse Logs ----
     if (act === 'faq' && a === 'logs') {
       const logs = await db.getGroqAbuseLogs(env.DB, 20);
       let text = '📋 Groq Abuse Logs (last 20):\n\n';
       if (logs.length) {
-        logs.forEach((log, i) => {
+        for (const [i, log] of logs.entries()) {
           const date = new Date(log.timestamp).toLocaleString();
-          text += `${i+1}. 👤 ${log.user_id} | ${date}\n   🚨 ${log.reason}\n   💬 User: ${log.user_message.slice(0, 100)}...\n   🤖 Bot: ${log.bot_response.slice(0, 100)}...\n\n`;
-        });
+          const user = await db.getUser(env.DB, log.user_id);
+          const name = user?.first_name || user?.username || `User ${log.user_id}`;
+          const mention = `<a href="tg://user?id=${Number(log.user_id)}">${escHtml(name)}</a> (ID <code>${Number(log.user_id)}</code>)`;
+          text += `${i+1}. 👤 ${mention} | ${escHtml(date)}\n   🚨 ${escHtml(log.reason)}\n   💬 User: ${escHtml(String(log.user_message).slice(0, 100))}…\n   🤖 Bot: ${escHtml(String(log.bot_response).slice(0, 100))}…\n\n`;
+        }
       } else {
         text += 'No abuse logs yet.';
       }
-      return show(ctx, text, new InlineKeyboard().text('⬅️ Back', 'a:faq'));
+      return show(ctx, text, new InlineKeyboard().text('⬅️ Back', 'a:faq'), { parse_mode: 'HTML' });
     }
 
     // ---- Banned Users ----
     if (act === 'faq' && a === 'banned') {
       const banned = await db.getGroqBannedUsers(env.DB);
       const kb = new InlineKeyboard();
-      banned.forEach((id) => {
-        kb.text(`🚫 ${id}`, `a:faq:unban:${id}`).row();
-      });
-      kb.text('⬅️ Back', 'a:faq');
       let text = banned.length ? '🚫 Groq-Banned Users:\n\n' : 'No banned users.';
-      banned.forEach((id) => { text += `• ${id}\n`; });
-      return show(ctx, text, kb);
+      for (const id of banned) {
+        const user = await db.getUser(env.DB, id);
+        const name = user?.first_name || user?.username || `User ${id}`;
+        kb.text(`🚫 ${name}`.slice(0, 50), `a:faq:unban:${id}`).row();
+        text += `• <a href="tg://user?id=${Number(id)}">${escHtml(name)}</a> (ID <code>${Number(id)}</code>)\n`;
+      }
+      kb.text('⬅️ Back', 'a:faq');
+      return show(ctx, text, kb, { parse_mode: 'HTML' });
     }
 
     if (act === 'faq' && a === 'unban') {
       const userId = Number(b);
       await db.unbanGroqUser(env.DB, userId);
-      return showAdminMenu(ctx, `✅ User ${userId} unbanned from Groq.`);
+      const target = await db.getUser(env.DB, userId);
+      const name = target?.first_name || target?.username || `User ${userId}`;
+      return show(ctx, `✅ <a href="tg://user?id=${userId}">${escHtml(name)}</a> (ID <code>${userId}</code>) unbanned from Groq.`, aBack(), { parse_mode: 'HTML' });
     }
 
     // ---- AI Moderation Actions ----
     if (act === 'ai' && a === 'ban') {
       const userId = Number(b);
       await db.banGroqUser(env.DB, userId);
-      return showAdminMenu(ctx, `🚫 User ${userId} banned from AI support.`);
+      const target = await db.getUser(env.DB, userId);
+      const name = target?.first_name || target?.username || `User ${userId}`;
+      return show(ctx, `🚫 <a href="tg://user?id=${userId}">${escHtml(name)}</a> (ID <code>${userId}</code>) banned from AI support.`, aBack(), { parse_mode: 'HTML' });
     }
 
     if (act === 'ai' && a === 'warn') {
@@ -1464,12 +1614,16 @@ export function registerPrivate(bot, env, learning) {
       try {
         await bot.api.sendMessage(userId, '⚠️ You have been warned by admin for policy violation. Further violations may result in a ban from AI support.');
       } catch {}
-      return showAdminMenu(ctx, `⚠️ User ${userId} warned.`);
+      const target = await db.getUser(env.DB, userId);
+      const name = target?.first_name || target?.username || `User ${userId}`;
+      return show(ctx, `⚠️ <a href="tg://user?id=${userId}">${escHtml(name)}</a> (ID <code>${userId}</code>) warned.`, aBack(), { parse_mode: 'HTML' });
     }
 
     if (act === 'ai' && a === 'dismiss') {
       const userId = Number(b);
-      return showAdminMenu(ctx, `✅ Alert for user ${userId} dismissed.`);
+      const target = await db.getUser(env.DB, userId);
+      const name = target?.first_name || target?.username || `User ${userId}`;
+      return show(ctx, `✅ Alert for <a href="tg://user?id=${userId}">${escHtml(name)}</a> (ID <code>${userId}</code>) dismissed.`, aBack(), { parse_mode: 'HTML' });
     }
 
     // ---- Vocabulary Admin ----
@@ -1506,11 +1660,14 @@ export function registerPrivate(bot, env, learning) {
       kb.text('⬅️ Back', 'a:vocab');
       let text = `📚 <b>${level} suggestions:</b>\n\n`;
       if (filtered.length) {
-        filtered.forEach((s, i) => {
-          text += `${i+1}. <b>${s.german}</b> → 🇮🇷 ${s.meaning_fa} | 🇬🇧 ${s.meaning_en} | 🇩🇪 ${s.meaning_de}\n`;
-          text += `   <i>Context: ${s.context}</i>\n`;
-          text += `   <i>From user ${s.user_id}</i>\n\n`;
-        });
+        for (const [i, s] of filtered.entries()) {
+          const suggester = await db.getUser(env.DB, s.user_id);
+          const name = suggester?.first_name || suggester?.username || `User ${s.user_id}`;
+          const mention = `<a href="tg://user?id=${Number(s.user_id)}">${escHtml(name)}</a> (ID <code>${Number(s.user_id)}</code>)`;
+          text += `${i+1}. <b>${escHtml(s.german)}</b> → 🇮🇷 ${escHtml(s.meaning_fa)} | 🇬🇧 ${escHtml(s.meaning_en)} | 🇩🇪 ${escHtml(s.meaning_de)}\n`;
+          text += `   <i>Context: ${escHtml(s.context)}</i>\n`;
+          text += `   <i>From: ${mention}</i>\n\n`;
+        }
       } else {
         text += t('en', 'vocab_empty');
       }
@@ -1525,14 +1682,17 @@ export function registerPrivate(bot, env, learning) {
         .text(t('en', 'b_reject'), `a:vocab:reject:${suggestion.id}`)
         .row()
         .text('⬅️ Back', `a:vocab:level:${suggestion.level}`);
+      const suggester = await db.getUser(env.DB, suggestion.user_id);
+      const suggesterName = suggester?.first_name || suggester?.username || `User ${suggestion.user_id}`;
+      const suggesterHtml = `<a href="tg://user?id=${Number(suggestion.user_id)}">${escHtml(suggesterName)}</a> (ID <code>${Number(suggestion.user_id)}</code>)`;
       const text = `📚 <b>Vocabulary Suggestion</b>\n\n` +
-        `<b>${t('en', 'vocab_word')}:</b> ${suggestion.german}\n` +
-        `<b>${t('en', 'vocab_meaning_fa')}:</b> ${suggestion.meaning_fa}\n` +
-        `<b>${t('en', 'vocab_meaning_en')}:</b> ${suggestion.meaning_en}\n` +
-        `<b>${t('en', 'vocab_meaning_de')}:</b> ${suggestion.meaning_de}\n` +
-        `<b>${t('en', 'vocab_context')}:</b> ${suggestion.context}\n` +
-        `<b>${t('en', 'vocab_user')}:</b> ${suggestion.user_id}\n` +
-        `<b>Level:</b> ${suggestion.level}\n`;
+        `<b>${t('en', 'vocab_word')}:</b> ${escHtml(suggestion.german)}\n` +
+        `<b>${t('en', 'vocab_meaning_fa')}:</b> ${escHtml(suggestion.meaning_fa)}\n` +
+        `<b>${t('en', 'vocab_meaning_en')}:</b> ${escHtml(suggestion.meaning_en)}\n` +
+        `<b>${t('en', 'vocab_meaning_de')}:</b> ${escHtml(suggestion.meaning_de)}\n` +
+        `<b>${t('en', 'vocab_context')}:</b> ${escHtml(suggestion.context)}\n` +
+        `<b>${t('en', 'vocab_user')}:</b> ${suggesterHtml}\n` +
+        `<b>Level:</b> ${escHtml(suggestion.level)}\n`;
       return show(ctx, text, kb, { parse_mode: 'HTML' });
     }
 

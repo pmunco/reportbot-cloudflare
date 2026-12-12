@@ -1,21 +1,33 @@
-ReportBot v2.3 — Test Results
+ReportBot v2.5.0 — Test Results
 
 Runtime: Node.js v22.16.0
-Regression tests: 27 passed, 0 failed
-JavaScript syntax checks: 13 passed, 0 failed
+Regression tests: 44 passed, 0 failed
+JavaScript syntax checks: 14 passed, 0 failed
+Module import smoke test: passed (index, private, learning, status)
 
-Coverage:
-- Existing AI provider failover and diagnostics regression tests
-- Groq-first announcement draft generation
-- Markdown-to-Telegram-HTML conversion and HTML parse_mode on channel posts
-- Announcement draft persistence and latest-10 retention
-- Group broadcast queue and Persian text delivery
-- Everyone broadcast recipient count and delivery excluding configured admins
-- Localized one-time /start deployment notice per Cloudflare Worker version
-- Main menu removal of AI Prompt and initial-post action
+Tests use mocked AI/Telegram provider responses and a local SQLite/D1-compatible adapter.
+Temporary test-only dependency stubs are used for isolated tests; these stubs are not included
+in the release ZIP. `npm ci` installs the actual packages from package-lock.json.
 
-Test limitations:
-- AI provider and Telegram API responses are mocked.
-- D1 behavior is exercised through a local SQLite-compatible adapter.
-- The delivery-queue tests use temporary import stubs for grammy/luxon modules that are not invoked in those tests.
-- No live API credentials, Telegram permissions, Cloudflare account limits, full npm installation or production deployment were verified.
+New v2.5.0 coverage:
+- Actual group members do not see Queue position.
+- Users in the waiting queue see Queue position but not Write report, My streak, or Leaderboard.
+- Users without a group or queue retain Choose level and Queue position.
+- Change level appears in Settings as well as the main menu.
+- The Change level picker returns to the screen from which it was opened.
+
+Previously verified v2.4.1 coverage retained:
+- Main menu prioritizes Write report for active group members.
+- Settings contains reminder and language controls; language selection returns to Settings.
+- Report start shows the current theme and prompt together.
+- Mandatory announcements-channel onboarding is bilingual in English and Persian.
+- Revised German report + translation, latest-revision reuse, copyable preformatted output, and pre-confirmation character validation.
+- Clickable report attribution, message-ID-based flag/invalidate lookup, and live pinned daily status updates after reports/excuses.
+- User-selected vocabulary, grouped admin review and dictionary insertion.
+- AI Support Q&A persistence and CSV export.
+- Additive D1 schema migrations, member display names, and backup coverage.
+
+Not verified:
+- Live Cloudflare deployment or remote D1 migration.
+- Actual Telegram bot permissions and client-specific button rendering.
+- Live AI credentials, provider availability, and real Telegram document delivery.
