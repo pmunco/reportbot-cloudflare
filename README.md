@@ -1,3 +1,7 @@
+# ReportBot v2.3 — deployment quick start
+
+See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. Run `npm ci`, then `npm run deploy` (or `npx wrangler deploy`) from this folder, and send `/aitest` to your bot in a private admin chat. The first scheduled minute after deployment queues the localized `/start` notice. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
+
 # ReportBot
 
 A Telegram bot for German-learning groups, running on **Cloudflare Workers** with a **D1** database.
@@ -28,7 +32,7 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 ### AI-Assisted Daily Reports (v2)
 - **Private chat workflow**: Tap **«Write report»**, send your draft (any language, up to 3500 chars), the AI revises it into clean, natural German tailored to your level (A2 / B1 / B2–C1), shows an interactive preview with **Confirm / Revise with instructions / Edit draft / Discard** buttons.
 - **Multi-provider AI cascade** with automatic failover:
-  - **Reports & Translation**: **Claude → Nvidia → Gemini → OpenRouter** (configurable via `AI_PROVIDER_ORDER`)
+  - **Reports & Translation**: **Groq → Cloudflare Workers AI → Claude → NVIDIA → Gemini → OpenRouter** (configurable via `AI_PROVIDER_ORDER`; Groq is first because it was verified working in the deployed bot)
   - **FAQ & Channel**: **Groq → Cloudflare Workers AI** (configurable via `AI_FAQ_PROVIDER_ORDER`)
 - **Gated publishing**: Before posting, eligible users (≥7-day streak or admin) answer a **4-option vocabulary quiz** from admin-approved words. Wrong answers show the correct answer but **do not block** report submission.
 - **Duplicate detection**: SHA-256 hash over the last 30 days of reports (all members).
@@ -70,7 +74,7 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 
 ### Private chat (all buttons)
 - First `/start`: choose language (**پارسی / English / Deutsch**) → read the rules in that language → press the **accept** button → main menu.
-- Menu buttons: choose/change level · queue position · my streak · leaderboard · reminders on/off · language · AI prompt · contact admin · rules · FAQ · help.
+- Menu buttons: choose/change level · queue position · my streak · leaderboard · reminders on/off · language · contact admin · rules · Help. FAQ and AI Support are grouped inside the Help submenu; the old AI Prompt button has been removed.
 - Every screen has a **Back** button, and every action is confirmed with a message.
 - **Leave the queue** (or cancel an unused invite link) with one button; the queue and the seat are updated immediately.
 
@@ -80,10 +84,10 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - Wrong answers show the correct answer and **allow publishing** (quiz is not a blocker).
 - Admin panel shows pending suggestions with all three meanings and the suggester's name.
 
-### Legacy AI Prompt (v1.x)
-- `/prompt` (private chat, or in a group where the bot DMs it) sent a ready-made, copyable prompt for the AI (*German Conversation Maker*: translation, error check, natural alternatives, final version).
-- The prompt was personal: it contained the member's level (A2 / B1 / B2/C1) and was written in their chosen language.
-- The prompt text lives in `src/i18n.js` (`aiPrompt`) and can be edited freely.
+### Help submenu (v2.3)
+- The main menu no longer contains separate FAQ or AI Support buttons.
+- **Help** opens a submenu containing FAQ, AI Support, the help guide, rules and Contact admin.
+- The retired AI Prompt button and `/prompt` handler have been removed from the current interface.
 
 ### Contact admin (support inbox)
 - Users press **💬 Contact admin** (or `/support`) and write one text message.
@@ -91,10 +95,14 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - Replies are typed in the private chat with the bot and delivered to the user in their language, with a button to answer back.
 - Limit: 5 messages per user per hour. Text only.
 
-### Broadcast, backup, FAQ
-- **Broadcast**: admin panel → 📢 Broadcast. Write the text, check the preview, confirm. It goes to every user of the bot in batches of about 35 per minute (Cloudflare limits), and you get a message when it is finished.
+### Broadcast, backup, FAQ (v2.3)
+- **All private users**: admin panel → 📢 Broadcast → 👥 All private users. The preview shows the eligible recipient count; all configured admin IDs are excluded from recipients and the count.
+- **Selected groups**: admin panel → 📢 Broadcast → 📢 One or more groups. Select any number of registered level/exclusive groups, preview the message and confirm. Persian/Arabic text is allowed because these are admin-authored outbound bot messages and are not processed by the incoming group-language filter.
+- Broadcast jobs are delivered in bounded batches (about 35 recipients per minute), with progress and a completion report to the admin.
 - **Backup**: `/backup` (or panel → 💾 Backup) sends a `.sql` file with all progress (members, reports, excuses, users, queue, settings…). Restore it with
   `npx wrangler d1 execute reportbot --remote --file=reportbot-backup-<date>.sql` (run `schema.sql` first on a new database). Keep a backup before bigger changes.
+- **Announcement drafts**: admin panel → 📣 Announcements. The first opening prepares four Groq-first AI-reviewed drafts (Intro, v1.1–1.8 changelog, v2/v2.1 intro, and v2.3 changelog); Cloudflare AI is the fallback. Review each draft, edit it, and publish only when you press Post. The latest 10 draft/published entries are retained. Channel posts use Telegram HTML formatting instead of visible Markdown asterisks.
+- **Deployment notices**: each new Cloudflare Worker version is detected through the Version Metadata binding. Users receive a one-time notice in their saved language asking them to send `/start` to refresh the private-chat menu.
 - **`/rules`** and **`/faq`** show the rules and a FAQ in the member's language (in a group the bot sends them privately).
 - **Commands are not case-sensitive** (`/Status` = `/status`).
 
@@ -145,11 +153,6 @@ Everything else is done with buttons in the private chat.
 | `/status` | group | 7-day status grid |
 | `/flag` | group, as a reply | Flag a report (3 flags invalidate it) |
 
-### Legacy Commands (v1.x)
-| Command | Where | Description |
-|---|---|---|
-| `/prompt` | anywhere | AI prompt for correcting your report (legacy) |
-
 ### Admin only
 | Command | Where | Description |
 |---|---|---|
@@ -169,7 +172,7 @@ Open with `/panel` or the 🛠 button in the menu.
 | Button | Function |
 |---|---|
 | 📥 Inbox | Read, reply to and close support messages |
-| 📢 Broadcast | Message all users of the bot (preview + confirm) |
+| 📢 Broadcast | Choose all private users (admins excluded) or select one/multiple groups; preview + confirm |
 | 💾 Backup | Send a backup file |
 | 📊 Summary | Seats, pending links, queues, 24 h counters (also sent daily at 00:00) |
 | 👥 Groups | List registered groups |
@@ -179,6 +182,7 @@ Open with `/panel` or the 🛠 button in the menu.
 | 🔁 Refresh queues | Expire links and refill seats now |
 | 📚 Dictionary | Pending suggestions with meanings (fa/en/de) + Approve/Reject |
 | 🎯 Quiz limit | Daily quiz limit per user (±1, max 10) |
+| 📣 Announcements | Review, edit and publish the latest 10 channel drafts/posts |
 
 Admins are the IDs in `ADMIN_ID` (comma-separated) plus chat admins for in-group commands.
 
@@ -265,31 +269,31 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 | Min. report length | admin panel | 300 |
 | Missed-day limit | admin panel | 5 / month |
 | Rules text | `src/i18n.js` → `rules` | draft |
-| AI prompt | `src/i18n.js` → `aiPrompt` | German Conversation Maker |
 | Report retention | `RETENTION_DAYS` in `src/index.js` | 120 days |
-| AI provider order (reports/translation) | secret `AI_PROVIDER_ORDER` | anthropic,nvidia,gemini,openrouter |
-| AI provider order (FAQ/channel) | secret `AI_FAQ_PROVIDER_ORDER` | groq,cloudflare |
-| AI timeout (ms) | secret `AI_TIMEOUT_MS` | 25000 |
+| AI provider order (reports/translation) | secret `AI_PROVIDER_ORDER` | anthropic,nvidia,gemini,openrouter,groq,cloudflare,dahl,tokenrouter,tokenharbor |
+| AI provider order (FAQ/channel) | secret `AI_FAQ_PROVIDER_ORDER` | groq,cloudflare,anthropic,nvidia,gemini,openrouter,dahl,tokenrouter,tokenharbor |
+| AI per-provider timeout (ms) | secret `AI_TIMEOUT_MS` | 12000 |
+| AI total timeout (ms) | secret `AI_TOTAL_TIMEOUT_MS` | 22000 |
 
 ### AI Provider API Keys (secrets)
 
 The bot uses **two separate provider cascades** for different use cases:
 
 #### Reports & Translation Cascade (via `AI_PROVIDER_ORDER`)
-At least **one** of these must be set. The bot tries them in order:
+The bot tries configured providers in order, and skips absent secrets. Groq and Workers AI also work for reports and translations unless excluded by an explicit order:
 
 | Secret | Provider | Example Model |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Anthropic Claude | `claude-3-5-sonnet-20241022` |
-| `NVIDIA_API_KEY` | NVIDIA | `meta/llama-3.3-70b-instruct` |
-| `GEMINI_API_KEY` | Google Gemini | `gemini-2.5-flash-lite` |
-| `OPENROUTER_API_KEY` | OpenRouter | `openai/gpt-oss-20b:free` |
+| `ANTHROPIC_API_KEY` | Anthropic Claude | `claude-sonnet-5-5` |
+| `NVIDIA_API_KEY` | NVIDIA | `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| `GEMINI_API_KEY` | Google Gemini | `gemini-3.5-flash-lite` |
+| `OPENROUTER_API_KEY` | OpenRouter | `openrouter/free` |
 
 #### FAQ & Channel Announcements Cascade (via `AI_FAQ_PROVIDER_ORDER`)
 | Secret | Provider | Example Model |
 |---|---|---|
 | `GROQ_API_KEY` | Groq | `openai/gpt-oss-20b` |
-| *(native)* | Cloudflare Workers AI | `@cf/meta/llama-3.1-8b-instruct` |
+| *(native)* | Cloudflare Workers AI | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
 
 #### Legacy / Additional Providers (configurable via `AI_PROVIDER_ORDER`)
 | Secret | Provider | Example Model |
@@ -305,7 +309,9 @@ npx wrangler secret put ANTHROPIC_API_KEY
 npx wrangler deploy
 ```
 
-> Cloudflare Workers AI requires no API key — it uses the `AI` binding (enabled in `wrangler.toml` with `compatibility_flags = ["nodejs_compat"]`).
+> Cloudflare Workers AI requires no API key — it uses the `AI` binding (enabled by `[ai]` with `binding = "AI"` in `wrangler.toml`).
+>
+> Deployment notices use `[version_metadata] binding = "CF_VERSION_METADATA"` in `wrangler.toml` to detect each uploaded Worker version.
 
 **To add a secret:**
 ```bash
@@ -314,7 +320,9 @@ npx wrangler secret put GROQ_API_KEY
 npx wrangler deploy
 ```
 
-> Cloudflare Workers AI requires no API key — it uses the `AI` binding (enabled in `wrangler.toml` with `compatibility_flags = ["nodejs_compat"]`).
+> Cloudflare Workers AI requires no API key — it uses the `AI` binding (enabled by `[ai]` with `binding = "AI"` in `wrangler.toml`).
+>
+> Deployment notices use `[version_metadata] binding = "CF_VERSION_METADATA"` in `wrangler.toml` to detect each uploaded Worker version.
 
 ---
 
@@ -323,7 +331,7 @@ npx wrangler deploy
 | Cron (UTC) | Tehran time | Job |
 |---|---|---|
 | `30 20 * * *` | 00:00 | Post status grids, enforce missed days, clean old data, send admin summary |
-| `* * * * *` | every minute | Expire links, hand freed seats to the queue, deliver broadcasts |
+| `* * * * *` | every minute | Expire links, fill queues and process one delivery queue (deployment notices, private broadcasts or group broadcasts) |
 | `30 16 * * *` | 20:00 | Send reminders |
 
 ---
@@ -336,11 +344,11 @@ npx wrangler deploy
 ├── scripts/gen-schema.mjs   Regenerates src/schema.js after editing schema.sql
 └── src/
     ├── index.js         Webhook, group handlers, join checks, language filter, cron entry
-    ├── private.js       Private-chat menus, onboarding, support inbox, broadcast, backup command, admin panel
-    ├── seats.js         Seats, queue, invite links, reminders, missed days, summary
+    ├── private.js       Private-chat menus, onboarding, support inbox, announcement drafts, private/group broadcasts, backup command, admin panel
+    ├── seats.js         Seats, queue, invite links, reminders, missed days, localized deployment notices and delivery queues
     ├── db.js            D1 queries
     ├── logic.js         Dates, report rules, grid, streaks, leaderboard
-    ├── i18n.js          fa / en / de texts, rules, FAQ, help, AI prompt
+    ├── i18n.js          fa / en / de texts, rules, FAQ, help and deployment notices
     ├── schema.js        Tables are created automatically at startup (generated from schema.sql)
     ├── replace.js       "Newest answer replaces the old one" helper
     ├── backup.js        Database backup as a restorable .sql file
@@ -365,7 +373,10 @@ npx wrangler deploy
 | `invites` | Personal links and their status |
 | `bot_state` | Small values (last warning message, missed-day limit, cooldowns, support/reply sessions, quiz_daily_limit) |
 | `support_messages` | Support inbox |
-| `broadcasts` | Broadcast jobs and their progress |
+| `broadcasts` | Private-user broadcast jobs and their progress (admin IDs excluded at delivery) |
+| `group_broadcasts` | Group broadcast jobs with selected chat IDs and delivery cursor (v2.3) |
+| `deployment_notices` | One localized `/start` update notice per Worker version (v2.3) |
+| `announcement_drafts` | Latest 10 editable channel announcement drafts and published posts (v2.3) |
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
 | `report_drafts` | AI report drafts with preview stage (v2) |
 | `dictionary_suggestions` | User-suggested words with fa/en/de meanings + distractors (v2) |
@@ -376,6 +387,15 @@ npx wrangler deploy
 ---
 
 ## Changelog
+
+### v2.3 (AI, announcements, broadcast and deployment UX)
+- **AI diagnostics**: `/aitest` lists working providers first with ✅ and all failed/unconfigured providers below with ❌; provider errors remain sanitized.
+- **Help navigation**: FAQ and AI Support moved into a Help submenu; removed the AI Prompt main-menu button and legacy `/prompt` handler.
+- **Announcement draft manager**: replaced one-click/initial posting with four Groq-first AI-reviewed editable drafts (Intro, v1.1–1.8, v2/v2.1, v2.3). Drafts are previewed and edited before posting; latest 10 draft/published entries are retained. Telegram channel posts are converted to Telegram HTML to avoid visible Markdown asterisks.
+- **Private-user broadcast**: recipient counts and delivery exclude all IDs in `ADMIN_ID`.
+- **Group broadcast**: select one or multiple registered level/exclusive groups, preview and confirm; Persian/Arabic is allowed in admin-authored outbound messages.
+- **Deployment update notice**: added Cloudflare Version Metadata binding; each new Worker version queues a localized notice asking users to send `/start` to refresh the private chat.
+- **Database**: added `announcement_drafts`, `group_broadcasts` and `deployment_notices` tables; the delivery scheduler processes one queue per minute to stay within outbound request limits.
 
 ### v2 (AI-Assisted Reports & Vocabulary Quizzes)
 - **Private AI report workflow**: `/report` or "Write report" button → draft → AI revision → interactive preview (Confirm / Revise / Edit / Discard) → quiz gate → group posting
@@ -467,9 +487,17 @@ npx wrangler deploy
 - Existing group members are not kicked when a group is registered; only new joins are checked.
 - The language filter checks text messages (not captions or edited messages).
 - Admin panel and admin help are in English only.
-- Broadcasts are delivered in batches (about 35 users per minute) because of Cloudflare's per-invocation request limit.
+- Deployment notices, private-user broadcasts and group broadcasts share one delivery queue. Only one batch of up to 35 recipients is processed per minute; pending deployment notices have priority.
 - Restoring a backup is done from your computer with `wrangler d1 execute` (the Worker itself is not allowed to run thousands of queries).
 - Telegram only lets bots delete messages younger than 48 hours, so very old answers can't be replaced.
 - Copy detection covers the last 30 days and all members of the same group; text that differs only in punctuation, case or spacing counts as a copy.
 - A broadcast reaches everyone who started the bot before it was queued; people who start it during delivery with a lower user ID may be missed.
 - Cloudflare's free plan allows 50 outgoing requests per invocation, which is enough for groups of this size.
+
+
+## v2.3 AI provider and product updates
+
+- NVIDIA uses `nvidia/nemotron-3.5-lightning-30b-a3b`.
+- OpenRouter uses the maintained `openrouter/free` router; the old `openrouter/free` override is auto-migrated.
+- Anthropic uses `Authorization: Bearer` and API version `2026-10-21`. If the key still returns HTTP 401, replace the Cloudflare `ANTHROPIC_API_KEY` secret.
+- `/aitest` sorts working providers first with ✅, all failures and unconfigured providers at the bottom with ❌.

@@ -210,13 +210,16 @@ export function streakFor(userId, reports, excuses, today) {
 
 /** Splits a long text at line breaks into parts of at most `max` characters (Telegram limit is 4096). */
 export function splitMessage(text, max = 4000) {
-  if (text.length <= max) return [text];
   const parts = [];
-  let cur = '';
-  for (const line of text.split('\n')) {
-    if (cur && (cur.length + line.length + 1) > max) { parts.push(cur); cur = ''; }
-    cur += (cur ? '\n' : '') + line.slice(0, max);
+  let rest = String(text);
+  while (rest.length > max) {
+    let end = rest.lastIndexOf('\n', max - 1) + 1;
+    if (end < max / 2) end = max;
+    // Do not split a surrogate pair (emoji).
+    if (/[\uD800-\uDBFF]/.test(rest[end - 1])) end--;
+    parts.push(rest.slice(0, end));
+    rest = rest.slice(end);
   }
-  if (cur) parts.push(cur);
+  if (rest || !parts.length) parts.push(rest);
   return parts;
 }

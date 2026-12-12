@@ -185,3 +185,45 @@ CREATE TABLE IF NOT EXISTS themes (
 
 ALTER TABLE reports ADD COLUMN theme_bonus INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE reports ADD COLUMN message_id INTEGER;
+
+ALTER TABLE report_drafts ADD COLUMN explanations TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE report_drafts ADD COLUMN vocabulary TEXT NOT NULL DEFAULT '[]';
+
+
+-- ===== v2.3: group broadcasts, deployment notices, editable announcements =====
+CREATE TABLE IF NOT EXISTS group_broadcasts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    chat_ids TEXT NOT NULL,
+    admin_id INTEGER,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    last_index INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    sent INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS deployment_notices (
+    version_id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    last_user_id INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    sent INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running'
+);
+
+CREATE TABLE IF NOT EXISTS announcement_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    provider TEXT,
+    channel_message_id INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    posted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_announcement_drafts_created ON announcement_drafts(id DESC);

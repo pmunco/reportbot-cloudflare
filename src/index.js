@@ -1,4 +1,4 @@
-import { Bot, InlineKeyboard, webhookCallback } from 'grammy';
+import { Bot, InlineKeyboard } from 'grammy';
 import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
@@ -122,7 +122,7 @@ function createBot(env) {
     } catch { return false; }
   }
 
-  // ---------- private chat (menus, onboarding, admin panel, /help /rules /faq /prompt /id) ----------
+  // ---------- private chat (menus, onboarding, admin panel, /help /rules /faq /id) ----------
   // Learning module must be initialized first to provide handlers
   const helpers = {
     gate: async (ctx) => {
@@ -131,7 +131,7 @@ function createBot(env) {
       if (!user.lang || !user.rules_ok) return null;
       // Check channel membership
       try {
-        const member = await ctx.api.getChatMember(seats.ANNOUNCE_CHANNEL, user.user_id);
+        const member = await ctx.api.getChatMember(env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL, user.user_id);
         if (!['member', 'administrator', 'creator'].includes(member.status)) return null;
       } catch { return null; }
       return user;
@@ -384,21 +384,27 @@ function createBot(env) {
 }
 
 export default {
-  async fetch(request, env) {
-    await ensureSchema(env.DB);
-    const bot = createBot(env);
-    try {
-      // If WEBHOOK_SECRET is set, only requests carrying Telegram's secret header are accepted
-      const opts = env.WEBHOOK_SECRET ? { secretToken: env.WEBHOOK_SECRET } : undefined;
-      const res = await webhookCallback(bot, 'cloudflare-mod', opts)(request);
-      if (!cachedBotInfo && bot.isInited()) cachedBotInfo = bot.botInfo;
-      return res;
-    } catch (err) {
-      // grammY does not route webhook errors to bot.catch. Answer 200 so Telegram
-      // does not retry (and get stuck on) the same failing update.
-      await reportError(bot, env, err);
-      return new Response('ok');
+  async fetch(request, env, executionCtx) {
+    if (request.method !== 'POST') return new Response('Reportbot is running', { status: 200 });
+    if (env.WEBHOOK_SECRET && request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
+      return new Response('Unauthorized', { status: 401 });
     }
+    let update;
+    try { update = await request.json(); } catch { return new Response('Invalid JSON', { status: 400 }); }
+    if (!Number.isSafeInteger(update?.update_id)) return new Response('Invalid update', { status: 400 });
+    // Acknowledge Telegram promptly; waitUntil keeps AI handling alive within the Worker limit.
+    const handle = async () => {
+      const bot = createBot(env);
+      try {
+        await ensureSchema(env.DB);
+        await bot.init();
+        if (!cachedBotInfo) cachedBotInfo = bot.botInfo;
+        await bot.handleUpdate(update);
+      } catch (err) { await reportError(bot, env, err); }
+    };
+    if (executionCtx?.waitUntil) executionCtx.waitUntil(handle());
+    else await handle();
+    return new Response('ok');
   },
 
   async scheduled(event, env) {
@@ -415,7 +421,7 @@ export default {
       for (const l of Object.keys(seats.LEVELS)) {
         try { await seats.fillSeats(bot, env, l); } catch (e) { console.error(`fillSeats ${l} failed`, e); }
       }
-      try { await seats.broadcastTick(bot, env); } catch (e) { console.error('broadcastTick failed', e); }
+      try { await seats.deliveryTick(bot, env); } catch (e) { console.error('deliveryTick failed', e); }
       try { await seats.rehashTick(env); } catch (e) { console.error('rehashTick failed', e); }
     } else if (event.cron === '30 16 * * *') {   // 20:00 Tehran
       try { await seats.sendReminders(bot, env); } catch (e) { console.error('sendReminders failed', e); }

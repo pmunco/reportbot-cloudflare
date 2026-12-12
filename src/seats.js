@@ -332,7 +332,8 @@ const BROADCAST_BATCH = 35;
 export async function broadcastTick(bot, env) {
   const job = await db.getRunningBroadcast(env.DB);
   if (!job) return;
-  const users = await db.getUsersAfter(env.DB, job.last_user_id, BROADCAST_BATCH);
+  // Never send an "everyone" broadcast to the admin accounts that initiated it.
+  const users = await db.getUsersAfter(env.DB, job.last_user_id, BROADCAST_BATCH, adminIds(env));
   let sent = 0, failed = 0, last = job.last_user_id, rateLimited = false;
 
   for (let i = 0; i < users.length && !rateLimited; i += 10) {
@@ -357,6 +358,100 @@ export async function broadcastTick(bot, env) {
         `✅ Broadcast #${job.id} finished.\nDelivered: ${fin.sent} · Failed: ${fin.failed} (blocked the bot) · Total: ${fin.total}`);
     } catch { /* ignore */ }
   }
+}
+
+/** Deliver a queued broadcast to one or more registered groups. Bot API sends
+ * are intentionally used: the Persian/Arabic user-message filter never applies
+ * to these admin-authored outbound messages.
+ */
+const GROUP_BROADCAST_BATCH = 35;
+export async function groupBroadcastTick(bot, env) {
+  const job = await db.getRunningGroupBroadcast(env.DB);
+  if (!job) return;
+  let chatIds;
+  try { chatIds = JSON.parse(job.chat_ids); } catch { chatIds = []; }
+  const start = Number(job.last_index || 0);
+  const batch = chatIds.slice(start, start + GROUP_BROADCAST_BATCH);
+  let sent = 0, failed = 0, nextIndex = start, rateLimited = false;
+
+  for (let i = 0; i < batch.length && !rateLimited; i += 10) {
+    const chunk = batch.slice(i, i + 10);
+    const results = await Promise.all(chunk.map(async chatId => {
+      try {
+        await bot.api.sendMessage(Number(chatId), job.text, { disable_web_page_preview: true });
+        return 'ok';
+      } catch (e) {
+        return e?.error_code === 429 ? 'rate' : 'fail';
+      }
+    }));
+    for (let k = 0; k < chunk.length; k++) {
+      if (results[k] === 'rate') { rateLimited = true; break; }
+      results[k] === 'ok' ? sent++ : failed++;
+      nextIndex = start + i + k + 1;
+    }
+  }
+
+  const done = !rateLimited && nextIndex >= chatIds.length;
+  await db.updateGroupBroadcast(env.DB, job.id, nextIndex, sent, failed, done ? 'done' : 'running');
+  if (done && job.admin_id) {
+    const fin = await db.getGroupBroadcast(env.DB, job.id);
+    try {
+      await bot.api.sendMessage(job.admin_id,
+        `✅ Group broadcast #${job.id} finished.\nDelivered: ${fin.sent} · Failed: ${fin.failed} · Groups: ${fin.total}`);
+    } catch { /* ignore */ }
+  }
+}
+
+/** Queue a localized /start reminder once for every uploaded Worker version. */
+async function ensureDeploymentNotice(env) {
+  const versionId = String(env.CF_VERSION_METADATA?.id || '').trim();
+  if (!versionId) return;
+  const existing = await db.getDeploymentNotice(env.DB, versionId);
+  if (!existing) {
+    const total = await db.countUsers(env.DB);
+    await db.createDeploymentNotice(env.DB, versionId, total);
+  }
+}
+
+async function deploymentNoticeBatch(bot, env, job) {
+  const users = await db.getUsersAfterWithLang(env.DB, job.last_user_id, BROADCAST_BATCH);
+  let sent = 0, failed = 0, last = job.last_user_id, rateLimited = false;
+  for (let i = 0; i < users.length && !rateLimited; i += 10) {
+    const chunk = users.slice(i, i + 10);
+    const results = await Promise.all(chunk.map(async user => {
+      const lang = ['fa', 'en', 'de'].includes(user.lang) ? user.lang : 'en';
+      try {
+        await bot.api.sendMessage(user.user_id, t(lang, 'deployment_update'));
+        return 'ok';
+      } catch (e) {
+        return e?.error_code === 429 ? 'rate' : 'fail';
+      }
+    }));
+    for (let k = 0; k < chunk.length; k++) {
+      if (results[k] === 'rate') { rateLimited = true; break; }
+      results[k] === 'ok' ? sent++ : failed++;
+      last = chunk[k].user_id;
+    }
+  }
+  const done = !rateLimited && users.length < BROADCAST_BATCH;
+  await db.updateDeploymentNotice(env.DB, job.version_id, last, sent, failed, done ? 'done' : 'running');
+}
+
+/**
+ * One delivery queue per minute keeps the Worker below Telegram/Cloudflare
+ * per-invocation request limits. Deployment notices have priority, then
+ * private-user broadcasts, then group broadcasts.
+ */
+export async function deliveryTick(bot, env) {
+  await ensureDeploymentNotice(env);
+  const update = await db.getRunningDeploymentNotice(env.DB);
+  if (update) return deploymentNoticeBatch(bot, env, update);
+
+  const privateJob = await db.getRunningBroadcast(env.DB);
+  if (privateJob) return broadcastTick(bot, env);
+
+  const groupJob = await db.getRunningGroupBroadcast(env.DB);
+  if (groupJob) return groupBroadcastTick(bot, env);
 }
 
 /**

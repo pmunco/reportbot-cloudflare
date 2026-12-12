@@ -4,26 +4,19 @@ import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import * as ai from './ai.js';
-import { t, helpText, LANGS, aiPrompt, getDefaultRules } from './i18n.js';
+import { t, helpText, LANGS, getDefaultRules } from './i18n.js';
 import { replaceMessage } from './replace.js';
 import { buildBackupSql, backupFile } from './backup.js';
 
-const { LEVELS, levelLabel, ANNOUNCE_CHANNEL } = seats;
+const { LEVELS, levelLabel } = seats;
 
 const escHtml = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const SUPPORT_WINDOW = 1800;   // seconds a user has to type the support message
 const REPLY_WINDOW = 900;      // seconds an admin has to type a reply
 const BCAST_WINDOW = 900;      // seconds an admin has to type the broadcast text
 
-/** Send the personalised AI prompt (intro + copyable block). Throws if the user can't be messaged. */
-export async function sendPrompt(api, DB, chatId, lang, level) {
-  return replaceMessage(api, DB, chatId, 'prompt', async () => [
-    await api.sendMessage(chatId, t(lang, 'prompt_intro')),
-    await api.sendMessage(chatId, `<pre>${escHtml(aiPrompt(lang, level))}</pre>`, { parse_mode: 'HTML' }),
-  ]);
-}
-
 export function registerPrivate(bot, env, learning) {
+  const ANNOUNCE_CHANNEL = env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL;
   const isAdmin = (id) => seats.isAdminId(env, id);
 
   // ---------- helpers ----------
@@ -64,7 +57,8 @@ export function registerPrivate(bot, env, learning) {
     return show(ctx, withNote(note, rulesText), kb);
   }
 
-  function showMenu(ctx, user, note = '') {
+  async function showMenu(ctx, user, note = '') {
+    await Promise.all(['ai_support_', 'report_mode_', 'support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     const lang = user.lang;
     const kb = new InlineKeyboard();
     if (user.level) kb.text(t(lang, 'b_change'), 'chg');
@@ -73,13 +67,21 @@ export function registerPrivate(bot, env, learning) {
     kb.text(t(lang, 'b_streak'), 'streak').text(t(lang, 'b_lb'), 'lb').row();
     kb.text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem')
       .text(t(lang, 'b_lang'), 'langmenu').row();
-    // New AI report workflow buttons
+    // Main menu keeps support entry points grouped under Help.
     kb.text(t(lang, 'b_report'), 'r:start').text(t(lang, 'b_theme'), 'r:theme').row();
-    kb.text(t(lang, 'b_prompt'), 'prompt').text(t(lang, 'b_support'), 'sup').row();
-    kb.text(t(lang, 'b_rules'), 'rules').text(t(lang, 'b_faq'), 'faq').row();
-    kb.text(t(lang, 'b_ai_support'), 'ai_support').text(t(lang, 'b_help'), 'help').row();
+    kb.text(t(lang, 'b_support'), 'sup').text(t(lang, 'b_rules'), 'rules').row();
+    kb.text(t(lang, 'b_help'), 'help').row();
     if (isAdmin(ctx.from.id)) kb.text('🛠 Admin panel', 'a:menu').row();
     return show(ctx, withNote(note, t(lang, 'menu')), kb);
+  }
+
+  async function showHelpMenu(ctx, lang) {
+    const kb = new InlineKeyboard()
+      .text(t(lang, 'b_faq'), 'faq').text(t(lang, 'b_ai_support'), 'ai_support').row()
+      .text(t(lang, 'b_help_guide'), 'help:guide').text(t(lang, 'b_rules'), 'rules').row()
+      .text(t(lang, 'b_contact_admin'), 'sup').row()
+      .text(t(lang, 'b_back'), 'menu');
+    return show(ctx, `${t(lang, 'b_help')}\n\n${t(lang, 'help_menu_prompt')}`, kb);
   }
 
   // Check if user is member of announcements channel
@@ -106,7 +108,7 @@ export function registerPrivate(bot, env, learning) {
 
   async function showChannelJoin(ctx, user, note = '') {
     const kb = new InlineKeyboard()
-      .url(t(user.lang, 'b_join_channel'), `https://t.me/${ANNOUNCE_CHANNEL.replace('@', '')}`)
+      .url(t(user.lang, 'b_join_channel'), `https://t.me/${String(env.ANNOUNCE_CHANNEL_USERNAME || seats.ANNOUNCE_CHANNEL).replace('@', '')}`)
       .row()
       .text(t(user.lang, 'b_confirm_channel'), 'channel:confirm');
     const text = note ? `${note}\n\n${t(user.lang, 'channel_join_title')}\n\n${t(user.lang, 'channel_join_text')}` : `${t(user.lang, 'channel_join_title')}\n\n${t(user.lang, 'channel_join_text')}`;
@@ -166,7 +168,7 @@ export function registerPrivate(bot, env, learning) {
     const u = await db.getUser(env.DB, ctx.from.id);
     if (ctx.chat.type === 'private') {
       const lang = u?.lang || 'en';
-      return show(ctx, helpText(lang), u?.rules_ok ? backKb(lang) : undefined);
+      return showHelpMenu(ctx, lang);
     }
     const lang = u?.lang || 'de';
     await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'help', () => ctx.reply(helpText(lang)));
@@ -189,17 +191,6 @@ export function registerPrivate(bot, env, learning) {
   bot.command('rules', (ctx) => infoCommand(ctx, 'rules'));
   bot.command('faq', (ctx) => infoCommand(ctx, 'faq'));
 
-  bot.command('prompt', async (ctx) => {
-    if (!ctx.from) return;
-    const u = await db.getUser(env.DB, ctx.from.id);
-    const priv = ctx.chat.type === 'private';
-    const lang = u?.lang || (priv ? 'en' : 'de');
-    if (priv) return sendPrompt(ctx.api, env.DB, ctx.chat.id, lang, u?.level);
-    await dmThenNote(ctx, lang, (api) => sendPrompt(api, env.DB, ctx.from.id, lang, u?.level));
-  });
-
-  bot.callbackQuery('prompt', guarded((ctx, user, lang) =>
-    sendPrompt(ctx.api, env.DB, ctx.from.id, lang, user.level)));
 
   // Translation commands
   async function handleTranslate(ctx, targetLang) {
@@ -220,9 +211,9 @@ export function registerPrivate(bot, env, learning) {
     const targetLangCode = targetLang === 'en' ? 'en' : 'fa';
     
     // Check deduplication (24h Tehran day)
-    const existing = await db.getTranslationRecord(env.DB, sourceMsg.message_id, targetLangCode);
+    const existing = await db.getTranslationRecord(env.DB, ctx.chat.id, sourceMsg.message_id, targetLangCode);
     if (existing) {
-      return ctx.reply(t(lang, 'translate_already', { lang: langLabel, translation: existing.translation }));
+      return ctx.reply(t(lang, 'translate_already', { lang: langLabel, translation: existing.translation.slice(0, 3900) }));
     }
     
     // Rate limits
@@ -255,13 +246,13 @@ export function registerPrivate(bot, env, learning) {
       const translation = await ai.translateMessage(env, sourceText, targetLangCode);
       
       // Save record
-      await db.setTranslationRecord(env.DB, sourceMsg.message_id, targetLangCode, translation);
+      await db.setTranslationRecord(env.DB, ctx.chat.id, sourceMsg.message_id, targetLangCode, translation);
       await db.incrementTranslationCount(env.DB, ctx.from.id);
       if (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') {
         await db.incrementGroupTranslationCount(env.DB, ctx.chat.id);
       }
       
-      return ctx.reply(t(lang, 'translate_result', { lang: langLabel, translation }), { parse_mode: 'HTML' });
+      return ctx.reply(t(lang, 'translate_result', { lang: langLabel, translation: translation.slice(0, 3900) }));
     } catch (e) {
       console.error('Translation failed', e);
       return ctx.reply(t(lang, 'translate_failed'));
@@ -311,7 +302,7 @@ export function registerPrivate(bot, env, learning) {
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) {
       return show(ctx, t(user.lang, 'channel_not_joined'), new InlineKeyboard()
-        .url(t(user.lang, 'b_join_channel'), `https://t.me/${ANNOUNCE_CHANNEL.replace('@', '')}`)
+        .url(t(user.lang, 'b_join_channel'), `https://t.me/${String(env.ANNOUNCE_CHANNEL_USERNAME || seats.ANNOUNCE_CHANNEL).replace('@', '')}`)
         .row()
         .text(t(user.lang, 'b_confirm_channel'), 'channel:confirm'));
     }
@@ -335,7 +326,7 @@ export function registerPrivate(bot, env, learning) {
       .text(t(lang, 'b_ai_support'), 'ai_support')
       .text(t(lang, 'b_contact_admin'), 'sup')
       .row()
-      .text(t(lang, 'b_back'), 'menu');
+      .text(t(lang, 'b_back'), 'help');
     let text = t(lang, 'faq_title') + '\n\n';
     if (faq.length) {
       faq.forEach((f, i) => { text += `${i+1}. ❓ ${f.question}\n   💡 ${f.answer}\n\n`; });
@@ -350,7 +341,9 @@ export function registerPrivate(bot, env, learning) {
     }
     return show(ctx, text, kb);
   }));
-  bot.callbackQuery('help', guarded((ctx, user, lang) => show(ctx, helpText(lang), backKb(lang))));
+  bot.callbackQuery('help', guarded((ctx, user, lang) => showHelpMenu(ctx, lang)));
+  bot.callbackQuery('help:guide', guarded((ctx, user, lang) =>
+    show(ctx, helpText(lang), new InlineKeyboard().text(t(lang, 'b_back'), 'help'))));
 
   bot.callbackQuery('ai_support', guarded(async (ctx, user, lang) => {
     // Check if user is banned from Groq
@@ -359,13 +352,14 @@ export function registerPrivate(bot, env, learning) {
       return show(ctx, t(lang, 'ai_banned'), new InlineKeyboard()
         .text(t(lang, 'b_contact_admin'), 'sup')
         .row()
-        .text(t(lang, 'b_back'), 'menu'));
+        .text(t(lang, 'b_back'), 'help'));
     }
     const kb = new InlineKeyboard()
       .text(t(lang, 'b_contact_admin'), 'sup')
       .text(t(lang, 'b_clear_chat'), 'ai_support:clear')
       .row()
-      .text(t(lang, 'b_back'), 'menu');
+      .text(t(lang, 'b_back'), 'help');
+    await Promise.all(['report_mode_', 'support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     // Set state to enable AI support chat mode
     await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
     return show(ctx, `${t(lang, 'ai_support_title')}\n\n${t(lang, 'ai_support_prompt')}`, kb);
@@ -376,7 +370,7 @@ export function registerPrivate(bot, env, learning) {
     return show(ctx, '✅ Chat history cleared.', new InlineKeyboard()
       .text(t(lang, 'b_ai_support'), 'ai_support')
       .row()
-      .text(t(lang, 'b_back'), 'menu'));
+      .text(t(lang, 'b_back'), 'help'));
   }));
 
   // ---------- level choice ----------
@@ -497,6 +491,7 @@ export function registerPrivate(bot, env, learning) {
 
   // ---------- contact admin (support inbox) ----------
   async function askSupport(ctx, user, lang) {
+    await Promise.all(['report_mode_', 'ai_support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     await db.setState(env.DB, 0, `support_${user.user_id}`, String(seats.nowSec()));
     const kb = new InlineKeyboard().text(t(lang, 'b_cancel'), 'sup:cancel');
     return show(ctx, t(lang, 'sup_ask'), kb);
@@ -563,6 +558,12 @@ export function registerPrivate(bot, env, learning) {
   });
 
   // ---------- private text: admin reply / broadcast text / support message / learning drafts ----------
+  bot.chatType('private').command('aitest', async ctx => {
+    if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
+    await ctx.reply('Testing configured AI providers…');
+    await ctx.reply('AI connection test\n\n' + (await ai.checkProviders(env)).join('\n'));
+  });
+
   bot.chatType('private').on('message:text', async (ctx, next) => {
     const text = ctx.message.text;
     if (text.startsWith('/')) return next();   // let command handlers (registered later) run
@@ -589,30 +590,57 @@ export function registerPrivate(bot, env, learning) {
         }
       }
 
-      // 2) broadcast text
+      // 2) Announcement draft editing (manual text is converted to Telegram HTML).
+      const annEdit = await db.getState(env.DB, 0, `ann_edit_${ctx.from.id}`);
+      if (annEdit) {
+        await db.delState(env.DB, 0, `ann_edit_${ctx.from.id}`);
+        const [draftId, startedAt] = annEdit.split(':').map(Number);
+        if (seats.nowSec() - startedAt < BCAST_WINDOW) {
+          const formatted = ai.toTelegramHtml(text.slice(0, 3500));
+          if (!formatted.trim()) return ctx.reply('❌ The draft cannot be empty.');
+          const updated = await db.updateAnnouncementDraft(env.DB, draftId, formatted, 'manual edit');
+          if (!updated) return ctx.reply('❌ Announcement draft not found.');
+          return ctx.reply('✅ Draft saved. Open it again to review the saved version.',
+            { reply_markup: new InlineKeyboard()
+              .text('👁 Open updated draft', `a:annopen:${draftId}`)
+              .text('📣 Announcement list', 'a:ann') });
+        }
+      }
+
+      // 3) Broadcast to one or more selected groups. Bot API sends bypass the
+      // incoming Persian/Arabic message filter by design.
+      const groupInput = await db.getState(env.DB, 0, `group_bcast_input_${ctx.from.id}`);
+      if (groupInput) {
+        await db.delState(env.DB, 0, `group_bcast_input_${ctx.from.id}`);
+        let input = null;
+        try { input = JSON.parse(groupInput); } catch {}
+        if (input && seats.nowSec() - Number(input.created_at) < BCAST_WINDOW) {
+          const chatIds = [...new Set((input.chat_ids || []).map(Number).filter(Number.isSafeInteger))];
+          if (!chatIds.length) return ctx.reply('❌ No groups selected.');
+          const body = text.slice(0, 3500);
+          await db.setState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`, JSON.stringify({ text: body, chat_ids: chatIds }));
+          const allGroups = await db.getAllLevelGroups(env.DB);
+          const names = allGroups.filter(g => chatIds.includes(Number(g.chat_id))).map(g => g.title || g.chat_id);
+          const kb = new InlineKeyboard()
+            .text(`✅ Send to ${chatIds.length} groups`, 'a:bcgpost')
+            .text('✖️ Cancel', 'a:bcgcancel');
+          return ctx.reply(`📢 Group broadcast preview\n\nGroups:\n${names.map(n => `• ${n}`).join('\n')}\n\nMessage:\n\n${body}\n\nSend this message to the selected groups?`,
+            { reply_markup: kb });
+        }
+      }
+
+      // 4) Broadcast text to all private users (admins are excluded).
       const bc = await db.getState(env.DB, 0, `bcast_${ctx.from.id}`);
       if (bc) {
         await db.delState(env.DB, 0, `bcast_${ctx.from.id}`);
         if (seats.nowSec() - Number(bc) < BCAST_WINDOW) {
-          await db.setState(env.DB, 0, `bcdraft_${ctx.from.id}`, text.slice(0, 3500));
-          const n = await db.countUsers(env.DB);
+          const body = text.slice(0, 3500);
+          await db.setState(env.DB, 0, `bcdraft_${ctx.from.id}`, body);
+          const n = await db.countUsers(env.DB, seats.adminIds(env));
           const kb = new InlineKeyboard()
             .text(`✅ Send to ${n} users`, 'a:bcy').text('✖️ Cancel', 'a:bcx');
-          return ctx.reply(`📢 Preview:\n\n${text.slice(0, 3500)}\n\nSend this to all ${n} users of the bot?`, { reply_markup: kb });
-        }
-      }
-
-      // 3) custom announcement text
-      const ann = await db.getState(env.DB, 0, `ann_custom_${ctx.from.id}`);
-      if (ann) {
-        await db.delState(env.DB, 0, `ann_custom_${ctx.from.id}`);
-        if (seats.nowSec() - Number(ann) < BCAST_WINDOW) {
-          try {
-            await ai.postToChannel(bot, env, text.slice(0, 3500));
-            return ctx.reply('✅ Custom announcement posted to channel!', { reply_markup: new InlineKeyboard().text('📣 Announcements', 'a:ann') });
-          } catch (e) {
-            return ctx.reply(`❌ Failed to post: ${e.message}`);
-          }
+          return ctx.reply(`📢 Preview:\n\n${body}\n\nSend this to ${n} private users? Admin accounts will not receive it.`,
+            { reply_markup: kb });
         }
       }
 
@@ -734,7 +762,7 @@ export function registerPrivate(bot, env, learning) {
         // Check for abuse (prompt injection, harmful content)
         const abuse = ai.detectAbuse(text, response);
         // Check for off-topic
-        const offTopic = ai.detectOffTopic(text);
+        const offTopic = { detected: false };
         
         let shouldNotifyAdmin = false;
         let adminNote = '';
@@ -839,14 +867,131 @@ export function registerPrivate(bot, env, learning) {
       .text('⚠️ Missed-day limit', 'a:miss').text('🔁 Refresh queues', 'a:ref').row()
       .text(`📚 Dictionary (${dictPending})`, 'a:dict').text(`🎯 Quiz limit: ${quizLimit}`, 'a:quiz').row()
       .text('📣 Announcements', 'a:ann').text('📋 FAQ/AI Logs', 'a:faq').row()
+      .text('🧪 AI connection test', 'a:aitest').text('📚 Vocabulary', 'a:vocab').row()
       .text('✏️ Edit Rules', 'a:rules').text('⚙️ Texts & Settings', 'a:texts').row()
-      .text('🚀 Post Initial Msgs', 'a:initpost').text('💾 Backup', 'a:bk').row()
+      .text('💾 Backup', 'a:bk').row()
       .text('⬅️ Back', 'menu');
     return show(ctx, withNote(note, '🛠 Admin panel'), kb);
   }
 
   const aBack = () => new InlineKeyboard().text('⬅️ Admin panel', 'a:menu');
   const gTitle = (g) => `${levelLabel(g.level)} – ${g.title || g.chat_id}`;
+
+  const ANNOUNCEMENT_SOURCES = [
+    {
+      slug: 'intro',
+      title: '🎉 Intro Message',
+      source: 'اولین پیام کانال است. کانال برای اطلاع‌رسانی آپدیت‌های ربات، نکات یادگیری آلمانی، تم‌ها و چالش‌های روزانه است. کاربران برای شروع ربات در گفت‌وگوی خصوصی /start را بزنند، زبان و سطح خود را انتخاب کنند و قوانین را بپذیرند. لحن دوستانه و خوشامدگویی.',
+      fallback: '<b>سلام دوست من! 👋</b>\n\nبه کانال استراوژه خوش اومدی! اینجا قراره از تازه‌ترین قابلیت‌های ربات، نکته‌های یادگیری آلمانی و تم‌ها و چالش‌های روزانه باخبر بشی.\n\nبرای شروع، وارد گفت‌وگوی خصوصی ربات شو و دستور /start رو بزن؛ زبان و سطح خودت رو انتخاب کن تا همراه هم آلمانی رو تمرین کنیم.\n\nبا هم پیش می‌ریم! 💚\n<b>استاد استراوژه</b>',
+    },
+    {
+      slug: 'changelog-v1',
+      title: '📋 Changelog v1.1–1.8',
+      source: 'خلاصه دقیق تغییرات README در نسخه‌های ۱.۱ تا ۱.۸: v1.1 زمان‌بندی گزارش روزانه تهران، اصلاح هش گزارش و #Bericht، ثبت اعضا و پاسخ به تلاش‌های گزارش؛ v1.2 گروه‌های سطح A2/B1/B2-C1 با ظرفیت ۱۰، صف، لینک دعوت شخصی یک‌ساعته، حذف ورود بدون دعوت، آنبوردینگ، تغییر سطح هفتگی، پنل ادمین، استریک، لیدربورد، یادآوری، فیلتر فارسی و حذف پیام‌های ورود/خروج؛ v1.3 هشدار و حذف به‌دلیل غیبت و گروه exclusive؛ v1.4 کول‌داون یک‌هفته‌ای؛ v1.5 کش اطلاعات ربات، نوشتن گروهی دیتابیس، اجرای موازی و Smart Placement؛ v1.6 صندوق پشتیبانی و خلاصه مدیریتی؛ v1.7 اصلاح وبهوک و دستورات، ساخت خودکار اسکیمای دیتابیس، تأیید عملیات، خروج از صف، وضعیت، broadcast و backup؛ v1.8 هش یونیکد، مدیریت گزارش تکراری روزانه، اعضای restricted، پر کردن چند گروه، قفل دیتابیس، اصلاح دعوت منقضی، بررسی گزارش روز قبل، تقسیم پیام‌های طولانی، webhook secret و API_ROOT.',
+      fallback: '<b>📋 مسیر پیشرفت استراوژه | نسخه‌های ۱.۱ تا ۱.۸</b>\n\n<b>v1.1</b> 🛠 زمان‌بندی تهران، اصلاح ثبت گزارش‌ها و پاسخ‌گویی به تلاش‌های ارسال گزارش.\n\n<b>v1.2</b> 🚀 گروه‌های سطح‌بندی‌شده، ظرفیت ۱۰ نفر، صف انتظار، لینک دعوت شخصی، آنبوردینگ، استریک، لیدربورد و یادآوری‌ها.\n\n<b>v1.3</b> ⚙️ هشدار و مدیریت غیبت و پشتیبانی از گروه‌های خصوصی Exclusive.\n\n<b>v1.4</b> 🔒 کول‌داون یک‌هفته‌ای پس از حذف به‌دلیل غیبت.\n\n<b>v1.5</b> 🧩 بهینه‌سازی سرعت با کش، عملیات گروهی دیتابیس و Smart Placement.\n\n<b>v1.6</b> 📬 صندوق پشتیبانی و بهبود قوانین گزارش‌نویسی.\n\n<b>v1.7</b> 📣 بهبود وبهوک، منوها، پیام‌های مدیریتی، broadcast و backup.\n\n<b>v1.8</b> 🛡 اصلاح هش یونیکد، مدیریت گزارش‌های تکراری، عضویت‌ها، دعوت‌ها و پایداری سیستم.',
+    },
+    {
+      slug: 'v2-intro',
+      title: '🚀 v2 & v2.1 Intro',
+      source: 'ویژگی‌های نسخه ۲ و ۲.۱ طبق README: گردش‌کار گزارش با هوش مصنوعی در چت خصوصی (پیش‌نویس، بازنویسی، پیش‌نمایش، اصلاح و تأیید قبل از ارسال به گروه)، توضیحات خطاها و واژگان، کویز چهارگزینه‌ای واژگان، تم روزانه با ۱۰ امتیاز بونس، زنجیره چند ارائه‌دهنده هوش مصنوعی، دستور /dictionary برای پیشنهاد واژه با تأیید ادمین، FAQ و AI support و تاریخچه چت، قوانین قابل ویرایش و ذخیره امن‌تر داده‌ها. از ادعاهای اضافه خودداری کن.',
+      fallback: '<b>🚀 معرفی نسخه ۲ و ۲.۱ استراوژه</b>\n\nاز این نسخه، نوشتن گزارش روزانه هوشمندتر شده! ✨\n\n• پیش‌نویس گزارش رو در چت خصوصی می‌فرستی، بازنویسی هوش مصنوعی رو می‌بینی، ویرایش می‌کنی و فقط بعد از تأیید خودت در گروه منتشر می‌شه.\n• توضیح اشتباهات و پیشنهاد واژگان برای یادگیری بهتر.\n• کویزهای چهارگزینه‌ای واژگان.\n• تم‌های روزانه با ۱۰ امتیاز بونس برای گزارش مرتبط.\n• پیشنهاد واژه با /dictionary و تأیید ادمین.\n• FAQ و پشتیبانی هوشمند برای راهنمایی کاربران.\n\nهدف نسخه ۲ اینه که تمرین آلمانی ساده‌تر و یادگیری مؤثرتر بشه. 💚',
+    },
+    {
+      slug: 'v2.3',
+      title: '✨ Changelog v2.3',
+      source: 'تغییرات همین گفت‌وگو تا v2.3: اصلاح اتصال و failover ارائه‌دهندگان AI، اصلاح مدل‌ها و احراز هویت و تشخیص اتصال با /aitest؛ /aitest حالا ارائه‌دهندگان سالم را اول با تیک و موارد ناموفق را پایین با ضربدر نشان می‌دهد؛ حذف دکمه AI Prompt؛ انتقال FAQ و AI Support به بخش Help؛ بازطراحی کامل اعلان‌های کانال به شکل پیش‌نویس‌های قابل مشاهده، ویرایش و تأیید قبل از انتشار، نگهداری ۱۰ مورد آخر و قالب HTML سازگار با تلگرام؛ broadcast همگانی بدون ارسال به ادمین آغازکننده؛ broadcast به یک یا چند گروه انتخابی بدون محدودیت فارسی؛ اطلاع‌رسانی خودکار پس از هر نسخه Deploy به زبان کاربر و درخواست ارسال /start برای بارگذاری تغییرات در چت خصوصی.',
+      fallback: '<b>✨ استراوژه | تغییرات نسخه ۲.۳</b>\n\nدر نسخه ۲.۳ تمرکز ما روی تجربه بهتر کاربران و مدیریت ساده‌تر ربات بوده: 💚\n\n<b>🤖 هوش مصنوعی</b>\n• بهبود اتصال ارائه‌دهندگان، مدیریت خطا و جابه‌جایی خودکار بین سرویس‌ها.\n• ارتقای عیب‌یابی با دستور /aitest؛ سرویس‌های سالم ابتدا با ✅ و سرویس‌های ناموفق در انتها با ❌ نمایش داده می‌شوند.\n\n<b>🧭 منو و راهنما</b>\n• انتقال FAQ و پشتیبانی هوشمند به بخش Help.\n• حذف دکمه AI Prompt از منوی اصلی.\n\n<b>📣 اطلاعیه‌ها</b>\n• مدیریت پیش‌نویس‌ها، مشاهده، ویرایش و انتشار فقط پس از تأیید ادمین.\n• نگهداری ۱۰ اطلاعیه آخر و قالب‌بندی HTML مخصوص تلگرام.\n\n<b>📢 ارسال پیام</b>\n• ارسال همگانی بدون ارسال پیام به ادمین آغازکننده.\n• انتخاب یک یا چند گروه برای ارسال پیام؛ متن فارسی نیز مجاز است.\n\n<b>🔄 به‌روزرسانی ربات</b>\n• پس از انتشار نسخه جدید، پیام اطلاع‌رسانی متناسب با زبان هر کاربر ارسال می‌شود. برای اعمال تغییرات در چت خصوصی، کافی است /start را بزنید.',
+    },
+  ];
+
+  async function ensureAnnouncementDrafts() {
+    await db.recoverStaleAnnouncementPosts(env.DB);
+    // The old one-click test announcements were deleted from the channel by
+    // the admin; clear their cached FAQ context once so they are not shown as live updates.
+    const migrated = await db.getState(env.DB, 0, 'announcement_manager_v23_initialized');
+    if (!migrated) {
+      await db.delState(env.DB, 0, 'channel_messages');
+      await db.setState(env.DB, 0, 'announcement_manager_v23_initialized', '1');
+    }
+    const current = await db.listAnnouncementDrafts(env.DB, 10);
+    const known = new Set(current.map(x => x.slug));
+    const missing = ANNOUNCEMENT_SOURCES.filter(x => !known.has(x.slug));
+    if (missing.length) {
+      let generated = null;
+      try {
+        generated = await ai.generateAnnouncementDrafts(env, missing.map(({ slug, title, source }) => ({ slug, title, source })));
+      } catch (e) {
+        console.error('Announcement AI draft generation failed; using editable source templates:', e?.message || e);
+      }
+      const generatedBySlug = new Map((generated?.drafts || []).map(x => [x.slug, x.text]));
+      for (let i = 0; i < missing.length; i++) {
+        const seed = missing[i];
+        await db.createAnnouncementDraft(env.DB, {
+          slug: seed.slug,
+          title: seed.title,
+          text: generatedBySlug.get(seed.slug) || ai.toTelegramHtml(seed.fallback),
+          provider: generated?.provider || 'template',
+          created_at: Date.now() + i,
+          updated_at: Date.now() + i,
+        });
+      }
+    }
+    return db.listAnnouncementDrafts(env.DB, 10);
+  }
+
+  async function showAnnouncementList(ctx, note = '') {
+    const drafts = await ensureAnnouncementDrafts();
+    const kb = new InlineKeyboard();
+    for (const draft of drafts) {
+      const status = draft.status === 'posted' ? '📤' : draft.status === 'posting' ? '⏳' : '📝';
+      kb.text(`${status} ${draft.title}`.slice(0, 60), `a:annopen:${draft.id}`).row();
+    }
+    kb.text('⬅️ Admin panel', 'a:menu');
+    const text = `📣 Announcement drafts\n\nShowing the latest ${drafts.length} of 10 announcements.\nChoose a draft to preview, edit or publish.\n\n${note}`;
+    return show(ctx, text.trim(), kb);
+  }
+
+  async function showAnnouncementDraft(ctx, draft, note = '') {
+    if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+    const status = draft.status === 'posted' ? '📤 Published' : draft.status === 'posting' ? '⏳ Publishing' : '📝 Draft';
+    const kb = new InlineKeyboard();
+    if (draft.status !== 'posting') {
+      kb.text('✏️ Edit draft', `a:annedit:${draft.id}`)
+        .text(draft.channel_message_id ? '♻️ Update channel post' : '📤 Post', `a:annpost:${draft.id}`).row();
+    }
+    if (draft.status === 'posting') {
+      kb.text('🔄 Refresh status', `a:annopen:${draft.id}`).row();
+    }
+    kb.text('⬅️ Announcement list', 'a:ann');
+    const provider = draft.provider ? `\n\n<i>Prepared by: ${escHtml(draft.provider)}</i>` : '';
+    const body = `<b>${escHtml(draft.title)}</b> · <i>${status}</i>\n\n${draft.text}${provider}${note ? `\n\n${escHtml(note)}` : ''}`;
+    return show(ctx, body, kb, { parse_mode: 'HTML', disable_web_page_preview: true });
+  }
+
+  async function showBroadcastMenu(ctx, note = '') {
+    const kb = new InlineKeyboard()
+      .text('👥 All private users', 'a:bcall').row()
+      .text('📢 One or more groups', 'a:bcgroups').row()
+      .text('⬅️ Admin panel', 'a:menu');
+    return show(ctx, `${note ? note + '\n\n' : ''}📢 Broadcast\n\nChoose where to send your message:`, kb);
+  }
+
+  async function showGroupBroadcastPicker(ctx, note = '') {
+    const groups = await db.getAllLevelGroups(env.DB);
+    if (!groups.length) return showBroadcastMenu(ctx, 'No registered groups found. Add groups first with /addgroup.');
+    let selected = [];
+    try { selected = JSON.parse(await db.getState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`) || '[]'); } catch {}
+    selected = [...new Set((Array.isArray(selected) ? selected : []).map(Number).filter(Number.isSafeInteger))];
+    const kb = new InlineKeyboard();
+    for (const group of groups) {
+      const active = selected.includes(Number(group.chat_id));
+      const label = `${active ? '✅' : '▫️'} ${(group.title || group.chat_id)} (${group.level})`.slice(0, 58);
+      kb.text(label, `a:bcgt:${group.chat_id}`).row();
+    }
+    kb.text(`Continue (${selected.length})`, 'a:bcggo').row()
+      .text('Clear selection', 'a:bcgclear').text('⬅️ Back', 'a:bc').row();
+    return show(ctx, `📢 Group broadcast\n\nSelect one or more groups. Persian/Arabic text is allowed in admin broadcasts.\nSelected: ${selected.length}\n${note}`, kb);
+  }
 
   bot.callbackQuery(/^a:/, async (ctx) => {
     await ctx.answerCallbackQuery().catch(() => {});
@@ -855,6 +1000,10 @@ export function registerPrivate(bot, env, learning) {
     const [, act, a, b, c] = ctx.callbackQuery.data.split(':');
 
     if (act === 'menu') return showAdminMenu(ctx);
+    if (act === 'aitest') {
+      await ctx.reply('Testing configured AI providers…');
+      return show(ctx, 'AI connection test\n\n' + (await ai.checkProviders(env)).join('\n'), aBack());
+    }
 
     // ---- backup ----
     if (act === 'bk') {
@@ -862,26 +1011,86 @@ export function registerPrivate(bot, env, learning) {
       return;
     }
 
-    // ---- broadcast ----
-    if (act === 'bc') {
+    // ---- broadcast destinations ----
+    if (act === 'bc') return showBroadcastMenu(ctx);
+
+    if (act === 'bcall') {
+      const n = await db.countUsers(env.DB, seats.adminIds(env));
       await db.setState(env.DB, 0, `bcast_${ctx.from.id}`, String(seats.nowSec()));
-      const n = await db.countUsers(env.DB);
-      return show(ctx, `📢 Write the message for all ${n} users now (plain text).`,
+      return show(ctx, `📢 Write the message for ${n} private users now. Admin accounts are excluded automatically.`,
         new InlineKeyboard().text('✖️ Cancel', 'a:bcx'));
     }
+
     if (act === 'bcx') {
       await db.delState(env.DB, 0, `bcast_${ctx.from.id}`);
       await db.delState(env.DB, 0, `bcdraft_${ctx.from.id}`);
-      return showAdminMenu(ctx, '✖️ Broadcast cancelled.');
+      return showBroadcastMenu(ctx, '✖️ Broadcast cancelled.');
     }
+
     if (act === 'bcy') {
       const draft = await db.getState(env.DB, 0, `bcdraft_${ctx.from.id}`);
-      if (!draft) return showAdminMenu(ctx, '❌ Nothing to send (the draft expired).');
+      if (!draft) return showBroadcastMenu(ctx, '❌ Nothing to send (the draft expired).');
       await db.delState(env.DB, 0, `bcdraft_${ctx.from.id}`);
-      const n = await db.countUsers(env.DB);
+      const n = await db.countUsers(env.DB, seats.adminIds(env));
+      if (!n) return showBroadcastMenu(ctx, 'No eligible private users found. Admin accounts are excluded.');
       const id = await db.createBroadcast(env.DB, draft, ctx.from.id, n);
       return showAdminMenu(ctx,
-        `✅ Broadcast #${id} queued for ${n} users.\nDelivery: about 35 users per minute. I will message you when it is finished.`);
+        `✅ Broadcast #${id} queued for ${n} users.\nAdmin accounts are excluded. Delivery: about 35 users per minute.`);
+    }
+
+    if (act === 'bcgroups') {
+      return showGroupBroadcastPicker(ctx);
+    }
+
+    if (act === 'bcgt') {
+      const chatId = Number(a);
+      if (!Number.isSafeInteger(chatId)) return showGroupBroadcastPicker(ctx, 'Invalid group selection.');
+      let selected = [];
+      try { selected = JSON.parse(await db.getState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`) || '[]'); } catch {}
+      selected = Array.isArray(selected) ? selected.map(Number) : [];
+      selected = selected.includes(chatId) ? selected.filter(x => x !== chatId) : [...selected, chatId];
+      await db.setState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`, JSON.stringify(selected));
+      return showGroupBroadcastPicker(ctx);
+    }
+
+    if (act === 'bcgclear') {
+      await db.delState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`);
+      return showGroupBroadcastPicker(ctx, 'Selection cleared.');
+    }
+
+    if (act === 'bcggo') {
+      let selected = [];
+      try { selected = JSON.parse(await db.getState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`) || '[]'); } catch {}
+      selected = [...new Set((Array.isArray(selected) ? selected : []).map(Number).filter(Number.isSafeInteger))];
+      if (!selected.length) return showGroupBroadcastPicker(ctx, 'Select at least one group.');
+      await db.setState(env.DB, 0, `group_bcast_input_${ctx.from.id}`, JSON.stringify({
+        created_at: seats.nowSec(),
+        chat_ids: selected,
+      }));
+      return show(ctx, `📢 Write the message for ${selected.length} selected group(s).\nPersian and Arabic text are allowed. The group language filter does not apply to admin broadcasts.`,
+        new InlineKeyboard().text('✖️ Cancel', 'a:bcgcancel'));
+    }
+
+    if (act === 'bcgcancel') {
+      await db.delState(env.DB, 0, `group_bcast_input_${ctx.from.id}`);
+      await db.delState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`);
+      await db.delState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`);
+      return showBroadcastMenu(ctx, '✖️ Group broadcast cancelled.');
+    }
+
+    if (act === 'bcgpost') {
+      let draft = null;
+      try { draft = JSON.parse(await db.getState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`) || 'null'); } catch {}
+      if (!draft?.text || !Array.isArray(draft.chat_ids) || !draft.chat_ids.length) {
+        return showBroadcastMenu(ctx, '❌ No group broadcast draft found.');
+      }
+      const chatIds = [...new Set(draft.chat_ids.map(Number).filter(Number.isSafeInteger))];
+      const id = await db.createGroupBroadcast(env.DB, draft.text, chatIds, ctx.from.id, chatIds.length);
+      await Promise.all([
+        db.delState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`),
+        db.delState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`),
+      ]);
+      return showAdminMenu(ctx, `✅ Group broadcast #${id} queued for ${chatIds.length} group(s). Persian/Arabic text is allowed.`);
     }
 
     // ---- send message to group ----
@@ -1088,87 +1297,64 @@ export function registerPrivate(bot, env, learning) {
       return show(ctx, `✅ Quiz daily limit set to ${val}.`, kb);
     }
 
-    // ---- announcements ----
-    if (act === 'ann') {
-      const kb = new InlineKeyboard()
-        .text('🎉 Intro Message', 'a:ann:intro').text('📋 Changelog v1.1-1.8', 'a:ann:changelog').row()
-        .text('🚀 v2 & v2.1 Intro', 'a:ann:v2').text('📝 Custom Deploy Msg', 'a:ann:custom').row()
-        .text('📜 Last 3 Messages', 'a:ann:last').row()
-        .text('⬅️ Admin panel', 'a:menu');
-      return show(ctx, '📣 Channel Announcements\n\nChoose an announcement to post to @strengerlehrerchannel:', kb);
+    // ---- announcement draft manager ----
+    if (act === 'ann' && !a) {
+      return showAnnouncementList(ctx);
     }
 
-    // Specific handlers first (more specific conditions before generic)
-    if (act === 'ann' && a === 'intro') {
-      await ctx.answerCallbackQuery('Generating intro...').catch(() => {});
+    if (act === 'annopen') {
+      const draft = await db.getAnnouncementDraft(env.DB, Number(a));
+      return showAnnouncementDraft(ctx, draft);
+    }
+
+    if (act === 'anneditcancel') {
+      await db.delState(env.DB, 0, `ann_edit_${ctx.from.id}`);
+      return showAnnouncementDraft(ctx, await db.getAnnouncementDraft(env.DB, Number(a)));
+    }
+
+    if (act === 'annedit') {
+      const draft = await db.getAnnouncementDraft(env.DB, Number(a));
+      if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+      await db.setState(env.DB, 0, `ann_edit_${ctx.from.id}`, `${draft.id}:${seats.nowSec()}`);
+      return show(ctx,
+        `✏️ Editing: ${draft.title}\n\nSend the complete replacement message now. You may use Telegram HTML (<b>, <i>, <code>, <a href="https://…">) or Markdown (**bold**, *italic*). It will be converted to Telegram HTML and saved as the new draft.`,
+        new InlineKeyboard().text('✖️ Cancel', `a:anneditcancel:${draft.id}`));
+    }
+
+    if (act === 'annpost' || act === 'annnewpost') {
+      const draftId = Number(a);
+      const draft = await db.getAnnouncementDraft(env.DB, draftId);
+      if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+      const locked = await db.markAnnouncementPosting(env.DB, draftId);
+      if (!locked) return showAnnouncementDraft(ctx, await db.getAnnouncementDraft(env.DB, draftId), 'This announcement is already being published. Refresh in a moment.');
       try {
-        const { text } = await ai.generateAnnouncement(env, 'intro');
-        await ai.postToChannel(bot, env, text);
-        return showAdminMenu(ctx, '✅ Intro message posted!');
-      } catch (e) {
-        return showAdminMenu(ctx, `❌ Failed: ${e.message}`);
-      }
-    }
-
-    if (act === 'ann' && a === 'changelog') {
-      await ctx.answerCallbackQuery('Generating changelog...').catch(() => {});
-      try {
-        const changes = `v1.1: Tehran cron, hash fix, #Bericht fix, member registration, reply to every report
-v1.2: Level groups (A2/B1/B2C1), 10-seat cap, queue, 1h invite links, kick uninvited, onboarding, weekly level change, admin panel, streaks, leaderboard, reminders, Persian filter, auto-delete join/leave
-v1.3: Missed-day warnings/removal, /addgroup exclusive
-v1.4: 1-week cooldown after missed-day kick
-v1.5: Bot info cache, batched DB writes, parallel calls, Smart Placement
-v1.6: Support inbox, new rules, /prompt command, admin summary
-v1.7: Webhook errors return 200, commands not swallowed, auto schema, honest admin messages, confirmations/back buttons, leave queue, case-insensitive commands, status grid improvements, broadcast, backup, personalized AI prompt
-v1.8: Unicode hash (äöüß), same-day report handling, restricted members, multi-group invite fill, DB lock, stale invite fix, flag/invalidate yesterday, split status grids, webhook secret, API_ROOT support, bounded cache, schema retry`;
-        const { text } = await ai.generateAnnouncement(env, 'changelog', { changes });
-        await ai.postToChannel(bot, env, text);
-        return showAdminMenu(ctx, '✅ Changelog posted!');
-      } catch (e) {
-        return showAdminMenu(ctx, `❌ Failed: ${e.message}`);
-      }
-    }
-
-    if (act === 'ann' && a === 'v2') {
-      await ctx.answerCallbackQuery('Generating v2 intro...').catch(() => {});
-      try {
-        const { text } = await ai.generateAnnouncement(env, 'v2_intro');
-        await ai.postToChannel(bot, env, text);
-        return showAdminMenu(ctx, '✅ v2/v2.1 intro posted!');
-      } catch (e) {
-        return showAdminMenu(ctx, `❌ Failed: ${e.message}`);
-      }
-    }
-
-    if (act === 'ann' && a === 'custom') {
-      await db.setState(env.DB, 0, `ann_custom_${ctx.from.id}`, String(seats.nowSec()));
-      return show(ctx, '📝 Write your custom announcement message now (it will be sent as-is to the channel):', new InlineKeyboard().text('✖️ Cancel', 'a:ann'));
-    }
-
-    if (act === 'ann' && a === 'last') {
-      const messages = await ai.getLastChannelMessages(env);
-      if (!messages.length) return showAdminMenu(ctx, 'No messages stored yet.');
-      let text = '📜 Last 3 Channel Messages:\n\n';
-      messages.forEach((m, i) => { text += `${i+1}. ${m.text.slice(0, 200)}...\n\n`; });
-      return show(ctx, text, aBack());
-    }
-
-    if (act === 'initpost') {
-      await ctx.answerCallbackQuery('Posting initial messages...').catch(() => {});
-      try {
-        const result = await ai.postInitialChannelMessages(bot, env);
-        if (result.success) {
-          return showAdminMenu(ctx, `✅ ${result.message}`);
+        let messageId;
+        if (act === 'annpost' && draft.channel_message_id) {
+          const html = ai.toTelegramHtml(draft.text);
+          await bot.api.editMessageText(ANNOUNCE_CHANNEL, draft.channel_message_id, html, {
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+          });
+          messageId = draft.channel_message_id;
+          await ai.updateStoredChannelMessage(env, messageId, html);
         } else {
-          return showAdminMenu(ctx, `❌ Failed: ${result.message}`);
+          const posted = await ai.postToChannel(bot, env, draft.text);
+          messageId = posted.message_id;
         }
+        const updated = await db.markAnnouncementPosted(env.DB, draftId, messageId);
+        return showAnnouncementDraft(ctx, updated, '✅ Published successfully.');
       } catch (e) {
-        return showAdminMenu(ctx, `❌ Error: ${e.message}`);
+        await db.restoreAnnouncementDraft(env.DB, draftId);
+        const kb = new InlineKeyboard()
+          .text('📤 Post as a new message', `a:annnewpost:${draftId}`).row()
+          .text('⬅️ Announcement list', 'a:ann');
+        return show(ctx, `❌ Could not publish/update this announcement:\n${escHtml(e?.description || e?.message || e)}\n\nYour draft has been preserved. You can try posting it as a new message.`,
+          kb, { parse_mode: 'HTML' });
       }
     }
 
     // ---- FAQ Management ----
-    if (act === 'faq') {
+    if (act === 'faq' && !a) {
       const faq = await db.getFAQ(env.DB);
       const kb = new InlineKeyboard();
       if (faq.length) {
@@ -1287,7 +1473,7 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
     }
 
     // ---- Vocabulary Admin ----
-    if (act === 'vocab') {
+    if (act === 'vocab' && !a) {
       const pending = await db.getPendingVocabSuggestions(env.DB);
       const kb = new InlineKeyboard()
         .text(t('en', 'vocab_level_a2'), 'a:vocab:level:A2')
@@ -1376,7 +1562,7 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
     }
 
     // ---- Rules Editing ----
-    if (act === 'rules') {
+    if (act === 'rules' && !a) {
       const customRules = await db.getCustomRules(env.DB);
       const kb = new InlineKeyboard()
         .text(t('en', 'b_edit_rules'), 'a:rules:edit:fa')
@@ -1403,7 +1589,7 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
       return show(ctx, `${t('en', 'rules_current', { lang })} \n\n${current}\n\n${t('en', 'rules_edit_prompt', { lang })}`, new InlineKeyboard().text('✖️ Cancel', 'a:rules'));
     }
 
-    if (act === 'rules' && a === 'reset') {
+    if (act === 'rules' && a === 'reset' && b !== 'confirm') {
       const kb = new InlineKeyboard()
         .text('✅ Yes, Reset', 'a:rules:reset:confirm')
         .text('✖️ Cancel', 'a:rules')
@@ -1426,13 +1612,10 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
       return show(ctx, 'Redirecting to FAQ Management...', new InlineKeyboard().text('⬅️ Back', 'a:texts'));
     }
 
-    if (act === 'texts') {
+    if (act === 'texts' && !a) {
       const kb = new InlineKeyboard()
         .text('📜 Rules', 'a:texts:rules')
         .text('❓ FAQ', 'a:texts:faq')
-        .row()
-        .text('🤖 AI Prompt', 'a:texts:ai_prompt')
-        .text('📢 Channel Msgs', 'a:texts:channel')
         .row()
         .text('👋 Welcome Msg', 'a:texts:welcome')
         .text('📋 Help Text', 'a:texts:help')
@@ -1451,8 +1634,6 @@ v1.8: Unicode hash (äöüß), same-day report handling, restricted members, mul
 
     // Generic text editor for bot_state keys
     const textKeys = {
-      ai_prompt: { key: 'custom_ai_prompt', label: '🤖 AI Prompt', parse: 'json' },
-      channel: { key: 'custom_channel_msgs', label: '📢 Channel Messages', parse: 'json' },
       welcome: { key: 'custom_welcome', label: '👋 Welcome Message', parse: 'text' },
       help: { key: 'custom_help', label: '📋 Help Text', parse: 'text' },
     };

@@ -155,6 +155,7 @@ export function registerLearning(bot, env, helpers) {
     const existing = await db.findReportId(env.DB, group.chat_id, user.user_id, logic.todayTehran());
     if (existing) return show(ctx, t(lang, 'report_already'), helpers.backKb(lang));
     await db.deleteDraft(env.DB, user.user_id);
+    await Promise.all(['ai_support_', 'support_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
     await setMode(user.user_id, 'draft');
     return show(ctx, t(lang, 'report_ask'), new InlineKeyboard().text(t(lang, 'b_cancel'), 'r:cancel'));
   }
@@ -187,30 +188,24 @@ export function registerLearning(bot, env, helpers) {
   }
 
   async function showPreview(ctx, draft, lang) {
-    // Parse explanations
     let explanations = [];
     try { explanations = JSON.parse(draft.explanations || '[]'); } catch {}
-    
-    let explanationText = '';
-    if (explanations.length > 0) {
-      explanationText = '\n\n📖 <b>Erklärungen:</b>\n';
-      explanations.forEach((exp, i) => {
-        explanationText += `${i+1}. <b>Fehler:</b> ${exp.error}\n   <b>Korrektur:</b> ${exp.correction}\n   <b>Erklärung:</b> ${exp.explanation}\n\n`;
-      });
-    }
-    
     const text = t(lang, 'report_preview', {
-      text: draft.revised, 
-      feedback: draft.feedback || t(lang, 'report_no_feedback'),
-      theme: draft.related ? t(lang, 'report_theme_yes') : t(lang, 'report_theme_no'),
-      explanations: explanationText,
+      text: draft.revised, feedback: (draft.feedback || t(lang, 'report_no_feedback')).slice(0, 350),
+      theme: draft.related ? t(lang, 'report_theme_yes') : t(lang, 'report_theme_no'), explanations: '',
     });
-    
-    if (ctx.callbackQuery) {
-      try { await ctx.editMessageText(text, { reply_markup: previewKeyboard(lang), parse_mode: 'HTML' }); return; }
-      catch { /* preview may be too long to edit; replace it below */ }
+    // Keep the entire report visible and send long explanations separately.
+    const chunks = logic.splitMessage(text);
+    if (ctx.callbackQuery && chunks.length === 1) {
+      try { await ctx.editMessageText(text, { reply_markup: previewKeyboard(lang) }); }
+      catch { await ctx.reply(text, { reply_markup: previewKeyboard(lang) }); }
+    } else {
+      for (let i = 0; i < chunks.length; i++) await ctx.reply(chunks[i], i === chunks.length - 1 ? { reply_markup: previewKeyboard(lang) } : {});
     }
-    await ctx.reply(text, { reply_markup: previewKeyboard(lang), parse_mode: 'HTML' });
+    if (Array.isArray(explanations) && explanations.length) {
+      const details = explanations.map((e, i) => `${i+1}. ${e.error || ''} → ${e.correction || ''}\n${e.explanation || ''}`).join('\n\n');
+      for (const part of logic.splitMessage('📖 ' + details)) await ctx.reply(part);
+    }
   }
 
   async function revise(ctx, user, lang, original, instructions = '') {
@@ -228,12 +223,13 @@ export function registerLearning(bot, env, helpers) {
     await db.saveDraft(env.DB, draft);
     await clearMode(user.user_id);
     
+    await showPreview(ctx, draft, lang);
     // Send vocabulary suggestions to admin for confirmation (grouped by level)
     if (result.vocabulary && result.vocabulary.length > 0) {
-      await sendVocabularyToAdmin(env, bot, group.level, result.vocabulary, user.user_id, original);
+      try { await sendVocabularyToAdmin(env, bot, group.level, result.vocabulary, user.user_id, original); }
+      catch (e) { console.error('Vocabulary notification failed', e?.message || e); }
     }
     
-    return showPreview(ctx, draft, lang);
   }
 
   async function sendVocabularyToAdmin(env, bot, level, vocabulary, userId, originalText) {
@@ -260,16 +256,16 @@ export function registerLearning(bot, env, helpers) {
         .text('❌ Reject', `a:vocab:reject:${suggestionId}`);
       
       const msg = `📚 New vocabulary suggestion (${levelGroup})\n\n` +
-        `<b>German:</b> ${vocab.german}\n` +
-        `<b>🇮🇷 Persian:</b> ${vocab.meaning_fa}\n` +
-        `<b>🇬🇧 English:</b> ${vocab.meaning_en}\n` +
-        `<b>🇩🇪 German:</b> ${vocab.meaning_de}\n` +
-        `<b>Context:</b> ${vocab.context}\n\n` +
-        `<i>From user ${userId}</i>`;
+        `German: ${vocab.german}\n` +
+        `🇮🇷 Persian: ${vocab.meaning_fa}\n` +
+        `🇬🇧 English: ${vocab.meaning_en}\n` +
+        `🇩🇪 German: ${vocab.meaning_de}\n` +
+        `Context: ${vocab.context}\n\n` +
+        `From user ${userId}`;
       
       for (const adminId of adminIds) {
         try {
-          await bot.api.sendMessage(adminId, msg, { parse_mode: 'HTML', reply_markup: kb });
+          await bot.api.sendMessage(adminId, msg, { reply_markup: kb });
         } catch (e) {
           console.error('vocab admin notification failed', adminId, e);
         }
@@ -337,6 +333,7 @@ export function registerLearning(bot, env, helpers) {
     if (!q || q.user_id !== ctx.from.id || q.status !== 'pending') return ctx.answerCallbackQuery(t('en', 'quiz_expired'));
     const options = JSON.parse(q.options);
     const selected = options[Number(ctx.match[2])];
+    if (typeof selected !== 'string') return ctx.answerCallbackQuery('Invalid option');
     const correct = selected === q.correct;
     const recorded = await db.answerQuiz(env.DB, q.id, ctx.from.id, selected, correct, nowSec());
     const lang = await db.getLang(env.DB, ctx.from.id);

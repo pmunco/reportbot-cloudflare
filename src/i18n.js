@@ -140,7 +140,6 @@ const S = {
   },
 
   b_support: { en: '💬 Contact admin', de: '💬 Admin kontaktieren', fa: '💬 تماس با ادمین' },
-  b_prompt: { en: '🤖 AI prompt', de: '🤖 KI-Prompt', fa: '🤖 پرامپت هوش مصنوعی' },
   b_cancel: { en: '✖️ Cancel', de: '✖️ Abbrechen', fa: '✖️ لغو' },
   b_reply: { en: '💬 Reply', de: '💬 Antworten', fa: '💬 پاسخ' },
   sup_ask: {
@@ -162,11 +161,6 @@ const S = {
     en: '💬 Message from the admin:\n\n{text}',
     de: '💬 Nachricht vom Admin:\n\n{text}',
     fa: '💬 پیام از ادمین:\n\n{text}',
-  },
-  prompt_intro: {
-    en: '🤖 Copy the prompt below into your AI (ChatGPT, Gemini, Claude …). Then send it your report draft – it corrects it, and you post the corrected version.',
-    de: '🤖 Kopiere den Prompt unten in deine KI (ChatGPT, Gemini, Claude …). Schicke ihr dann deinen Berichtsentwurf – sie korrigiert ihn, und du postest die korrigierte Version.',
-    fa: '🤖 پرامپت زیر را در هوش مصنوعی خود (ChatGPT، Gemini، Claude و …) کپی کنید. سپس پیش‌نویس گزارش خود را برایش بفرستید تا اصلاحش کند و شما نسخهٔ اصلاح‌شده را ارسال کنید.',
   },
   dm_ok: {
     en: '📩 I sent it to you in a private chat.',
@@ -485,6 +479,22 @@ Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschr
 
 بقیه کارها با دکمه‌ها در چت خصوصی با من انجام می‌شود. بزرگ یا کوچک بودن حروف دستورها مهم نیست.`,
   },
+
+  help_menu_prompt: {
+    en: 'Choose what you need help with:',
+    de: 'Wobei brauchst du Hilfe?',
+    fa: 'برای دریافت راهنمایی، یکی از بخش‌های زیر را انتخاب کنید:',
+  },
+  b_help_guide: {
+    en: '📖 Help guide',
+    de: '📖 Hilfe',
+    fa: '📖 راهنمای استفاده',
+  },
+  deployment_update: {
+    en: '🎉 The bot has been updated!\n\nTo apply the latest changes in your private chat, please send /start to the bot.',
+    de: '🎉 Der Bot wurde aktualisiert!\n\nDamit die Änderungen im privaten Chat übernommen werden, sende bitte /start an den Bot.',
+    fa: '🎉 ربات به‌روزرسانی شد!\n\nبرای فعال شدن تغییرات جدید در گفت‌وگوی خصوصی، لطفاً دستور /start را برای ربات بفرستید.',
+  },
 };
 
 export const ADMIN_HELP = `🛠 Admin only
@@ -511,74 +521,4 @@ export function getDefaultRules(lang) {
 
 export function helpText(lang) {
   return t(lang, 'help_general') + '\n\n' + ADMIN_HELP;
-}
-
-// ---------------------------------------------------------------------------
-// AI prompt, personalised by language and level. Edit freely.
-// ---------------------------------------------------------------------------
-const LEVEL_NAMES = { A2: 'A2', B1: 'B1', B2C1: 'B2/C1' };
-
-export function aiPrompt(lang, level) {
-  const lv = LEVEL_NAMES[level];
-  if (lang === 'de') {
-    return `Du bist der „German Conversation Maker“, ein freundlicher Deutschlehrer, der mir hilft, mein Sprechen und Schreiben auf Deutsch zu verbessern.
-
-Mein Niveau: ${lv || 'noch nicht festgelegt (gehe von B1 aus)'}
-
-Gehe je nach meiner Eingabe so vor:
-
-1. Wenn ich in einer anderen Sprache (z. B. Englisch) schreibe: Übersetze es in natürliches, muttersprachlich klingendes Deutsch.
-
-2. Wenn ich auf Deutsch schreibe:
-   a) Prüfe den Text auf Grammatik-, Rechtschreib- und Wortwahlfehler. Zeige für jeden Fehler kurz: was falsch war, die Korrektur und die Regel in einem kurzen Satz.
-   b) Gib mir die vollständig korrigierte Version.
-   c) Schlage 1–2 natürlichere, muttersprachliche Alternativen vor und sage, wann sie passen (umgangssprachlich / formell).
-   d) Übersetze das korrigierte Deutsch ins Englische.
-
-3. Wenn ich in einer anderen Sprache als Deutsch oder Englisch schreibe, bitte mich, auf Deutsch oder Englisch zu schreiben.
-
-Stil: Sei ermutigend, kurz und klar. Halte die Erklärungen auf meinem Niveau. Schreibe meinen Text nicht komplett um – behalte meine eigenen Ideen und Formulierungen, wo sie richtig sind, damit ich aus meinen Fehlern lernen kann.
-
-Zeige am Ende den Text immer noch einmal unter der Überschrift „✅ Endgültige Version:“, damit ich ihn kopieren kann.`;
-  }
-  if (lang === 'fa') {
-    return `تو «German Conversation Maker» هستی؛ یک معلم دوستانهٔ زبان آلمانی که به من کمک می‌کند مهارت صحبت کردن و نوشتن آلمانی‌ام را بهتر کنم.
-
-سطح من: ${lv || 'هنوز مشخص نشده (فرض کن B1 است)'}
-
-بسته به ورودی من این‌طور عمل کن:
-
-۱. اگر به فارسی بنویسم: آن را به آلمانیِ طبیعی و شبیه به زبان‌مادری ترجمه کن.
-
-۲. اگر به آلمانی بنویسم:
-   الف) متن را از نظر گرامر، املا و انتخاب واژه بررسی کن. برای هر اشتباه کوتاه بگو: چه چیزی غلط بود، شکل درست، و قاعده را در یک جملهٔ کوتاه.
-   ب) نسخهٔ کاملاً اصلاح‌شده را بده.
-   ج) ۱ تا ۲ جملهٔ جایگزین طبیعی‌تر و شبیه به زبان‌مادری پیشنهاد بده و بگو هر کدام کِی مناسب است (محاوره‌ای / رسمی).
-   د) آلمانیِ اصلاح‌شده را به فارسی ترجمه کن.
-
-۳. اگر به زبانی غیر از فارسی، آلمانی یا انگلیسی بنویسم، از من بخواه به فارسی، آلمانی یا انگلیسی بنویسم.
-
-سبک: تشویق‌کننده، کوتاه و روشن باش. توضیح‌ها را در سطح من نگه دار. متن مرا کاملاً بازنویسی نکن؛ تا جایی که درست است ایده‌ها و عبارت‌های خودم را نگه دار تا از اشتباهاتم یاد بگیرم.
-
-در پایان همیشه متن نهایی را دوباره زیر عنوان «✅ نسخهٔ نهایی:» بنویس تا بتوانم کپی کنم.`;
-  }
-  return `You are the "German Conversation Maker", a friendly German tutor who helps me improve my German speaking and writing.
-
-My level: ${lv || 'not set yet (assume B1)'}
-
-Follow these rules based on my input:
-
-1. If I write in English: translate it into natural, native-sounding German.
-
-2. If I write in German:
-   a) Check it for grammar, spelling and word-choice errors. For each error, show briefly: what was wrong, the correction, and the rule in one short sentence.
-   b) Give me the fully corrected version.
-   c) Suggest 1-2 more natural, native-like alternatives and say when each fits (casual / formal).
-   d) Translate the corrected German into English.
-
-3. If I write in another language, ask me to write in English or German.
-
-Style: be encouraging, concise and clear. Keep explanations at my level. Do not rewrite my text completely – keep my own ideas and wording wherever they are correct, so I can learn from my mistakes.
-
-At the end, always show the final text again under the heading "✅ Final version:" so I can copy it.`;
 }

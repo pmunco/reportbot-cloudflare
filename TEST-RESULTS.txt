@@ -1,0 +1,21 @@
+ReportBot v2.3 — Test Results
+
+Runtime: Node.js v22.16.0
+Regression tests: 27 passed, 0 failed
+JavaScript syntax checks: 13 passed, 0 failed
+
+Coverage:
+- Existing AI provider failover and diagnostics regression tests
+- Groq-first announcement draft generation
+- Markdown-to-Telegram-HTML conversion and HTML parse_mode on channel posts
+- Announcement draft persistence and latest-10 retention
+- Group broadcast queue and Persian text delivery
+- Everyone broadcast recipient count and delivery excluding configured admins
+- Localized one-time /start deployment notice per Cloudflare Worker version
+- Main menu removal of AI Prompt and initial-post action
+
+Test limitations:
+- AI provider and Telegram API responses are mocked.
+- D1 behavior is exercised through a local SQLite-compatible adapter.
+- The delivery-queue tests use temporary import stubs for grammy/luxon modules that are not invoked in those tests.
+- No live API credentials, Telegram permissions, Cloudflare account limits, full npm installation or production deployment were verified.

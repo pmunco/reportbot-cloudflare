@@ -395,8 +395,10 @@ export async function countRecentSupport(db, userId, since) {
 }
 
 // ---- users / broadcasts ----
-export async function countUsers(db) {
-  const r = await db.prepare('SELECT COUNT(*) c FROM users').first();
+export async function countUsers(db, excludeIds = []) {
+  const ids = [...new Set((excludeIds || []).map(Number).filter(Number.isSafeInteger))];
+  const where = ids.length ? ` WHERE user_id NOT IN (${ids.map(() => '?').join(',')})` : '';
+  const r = await db.prepare(`SELECT COUNT(*) c FROM users${where}`).bind(...ids).first();
   return r?.c || 0;
 }
 
@@ -411,9 +413,18 @@ export async function getRunningBroadcast(db) {
   return await db.prepare("SELECT * FROM broadcasts WHERE status = 'running' ORDER BY id LIMIT 1").first();
 }
 
-export async function getUsersAfter(db, afterId, limit) {
+export async function getUsersAfter(db, afterId, limit, excludeIds = []) {
+  const ids = [...new Set((excludeIds || []).map(Number).filter(Number.isSafeInteger))];
+  const exclusion = ids.length ? ` AND user_id NOT IN (${ids.map(() => '?').join(',')})` : '';
   const r = await db.prepare(
-    'SELECT user_id FROM users WHERE user_id > ? ORDER BY user_id LIMIT ?'
+    `SELECT user_id FROM users WHERE user_id > ?${exclusion} ORDER BY user_id LIMIT ?`
+  ).bind(afterId, ...ids, limit).all();
+  return r.results || [];
+}
+
+export async function getUsersAfterWithLang(db, afterId, limit) {
+  const r = await db.prepare(
+    'SELECT user_id, lang FROM users WHERE user_id > ? ORDER BY user_id LIMIT ?'
   ).bind(afterId, limit).all();
   return r.results || [];
 }
@@ -426,6 +437,117 @@ export async function updateBroadcast(db, id, lastUserId, sentInc, failedInc, st
 
 export async function getBroadcast(db, id) {
   return await db.prepare('SELECT * FROM broadcasts WHERE id = ?').bind(id).first();
+}
+
+// ---- v2.3: group broadcasts ----
+export async function createGroupBroadcast(db, text, chatIds, adminId, total) {
+  const r = await db.prepare(
+    `INSERT INTO group_broadcasts (text, chat_ids, admin_id, created_at, status, total)
+     VALUES (?, ?, ?, ?, 'running', ?)`
+  ).bind(text, JSON.stringify(chatIds), adminId, Math.floor(Date.now() / 1000), total).run();
+  return r.meta.last_row_id;
+}
+
+export async function getRunningGroupBroadcast(db) {
+  return db.prepare("SELECT * FROM group_broadcasts WHERE status = 'running' ORDER BY id LIMIT 1").first();
+}
+
+export async function updateGroupBroadcast(db, id, lastIndex, sentInc, failedInc, status) {
+  await db.prepare(
+    'UPDATE group_broadcasts SET last_index = ?, sent = sent + ?, failed = failed + ?, status = ? WHERE id = ?'
+  ).bind(lastIndex, sentInc, failedInc, status, id).run();
+}
+
+export async function getGroupBroadcast(db, id) {
+  return db.prepare('SELECT * FROM group_broadcasts WHERE id = ?').bind(id).first();
+}
+
+// ---- v2.3: deployment update notifications ----
+export async function createDeploymentNotice(db, versionId, total) {
+  await db.prepare(
+    `INSERT OR IGNORE INTO deployment_notices
+     (version_id, created_at, last_user_id, total, sent, failed, status)
+     VALUES (?, ?, 0, ?, 0, 0, 'running')`
+  ).bind(String(versionId), Math.floor(Date.now() / 1000), total).run();
+  return getDeploymentNotice(db, versionId);
+}
+
+export async function getDeploymentNotice(db, versionId) {
+  return db.prepare('SELECT * FROM deployment_notices WHERE version_id = ?').bind(String(versionId)).first();
+}
+
+export async function getRunningDeploymentNotice(db) {
+  return db.prepare("SELECT * FROM deployment_notices WHERE status = 'running' ORDER BY created_at, version_id LIMIT 1").first();
+}
+
+export async function updateDeploymentNotice(db, versionId, lastUserId, sentInc, failedInc, status) {
+  await db.prepare(
+    'UPDATE deployment_notices SET last_user_id = ?, sent = sent + ?, failed = failed + ?, status = ? WHERE version_id = ?'
+  ).bind(lastUserId, sentInc, failedInc, status, String(versionId)).run();
+}
+
+// ---- v2.3: editable channel announcement drafts ----
+export async function listAnnouncementDrafts(db, limit = 10) {
+  const r = await db.prepare(
+    'SELECT * FROM announcement_drafts ORDER BY id DESC LIMIT ?'
+  ).bind(Math.max(1, Math.min(10, Number(limit) || 10))).all();
+  return r.results || [];
+}
+
+export async function getAnnouncementDraft(db, id) {
+  return db.prepare('SELECT * FROM announcement_drafts WHERE id = ?').bind(Number(id)).first();
+}
+
+export async function createAnnouncementDraft(db, draft) {
+  await db.prepare(
+    `INSERT INTO announcement_drafts
+     (slug, title, text, status, provider, created_at, updated_at)
+     VALUES (?, ?, ?, 'draft', ?, ?, ?)
+     ON CONFLICT(slug) DO NOTHING`
+  ).bind(draft.slug, draft.title, draft.text, draft.provider || null, draft.created_at || Date.now(), draft.updated_at || Date.now()).run();
+  const row = await db.prepare('SELECT * FROM announcement_drafts WHERE slug = ?').bind(draft.slug).first();
+  await db.prepare(
+    'DELETE FROM announcement_drafts WHERE id NOT IN (SELECT id FROM announcement_drafts ORDER BY id DESC LIMIT 10)'
+  ).run();
+  return row;
+}
+
+export async function updateAnnouncementDraft(db, id, text, provider = null) {
+  await db.prepare(
+    `UPDATE announcement_drafts SET text = ?, provider = COALESCE(?, provider),
+     status = CASE WHEN status = 'posted' THEN 'draft' ELSE status END,
+     updated_at = ? WHERE id = ?`
+  ).bind(text, provider, Date.now(), Number(id)).run();
+  return getAnnouncementDraft(db, id);
+}
+
+export async function recoverStaleAnnouncementPosts(db, olderThanMs = 120000) {
+  await db.prepare(
+    `UPDATE announcement_drafts SET status = 'draft', updated_at = ?
+     WHERE status = 'posting' AND updated_at < ?`
+  ).bind(Date.now(), Date.now() - Math.max(30000, Number(olderThanMs) || 120000)).run();
+}
+
+export async function markAnnouncementPosting(db, id) {
+  const r = await db.prepare(
+    `UPDATE announcement_drafts SET status = 'posting', updated_at = ?
+     WHERE id = ? AND status IN ('draft', 'posted')`
+  ).bind(Date.now(), Number(id)).run();
+  return r.meta.changes > 0;
+}
+
+export async function markAnnouncementPosted(db, id, messageId) {
+  await db.prepare(
+    `UPDATE announcement_drafts SET status = 'posted', channel_message_id = ?,
+     posted_at = ?, updated_at = ? WHERE id = ?`
+  ).bind(Number(messageId), Date.now(), Date.now(), Number(id)).run();
+  return getAnnouncementDraft(db, id);
+}
+
+export async function restoreAnnouncementDraft(db, id) {
+  await db.prepare(
+    "UPDATE announcement_drafts SET status = 'draft', updated_at = ? WHERE id = ? AND status = 'posting'"
+  ).bind(Date.now(), Number(id)).run();
 }
 
 // ---- v9: AI report drafts, dictionary quizzes, themes ----
@@ -458,12 +580,15 @@ export async function getDraft(db, userId) {
 
 export async function saveDraft(db, draft) {
   await db.prepare(
-    `INSERT INTO report_drafts (user_id, chat_id, date, original, revised, feedback, related, stage, created_at, updated_at)
-     VALUES (@user_id, @chat_id, @date, @original, @revised, @feedback, @related, @stage, @created_at, @updated_at)
+    `INSERT INTO report_drafts (user_id, chat_id, date, original, revised, feedback, related, stage, created_at, updated_at, explanations, vocabulary)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id, date=excluded.date,
        original=excluded.original, revised=excluded.revised, feedback=excluded.feedback,
-       related=excluded.related, stage=excluded.stage, updated_at=excluded.updated_at`
-  ).bind(draft).run();
+       related=excluded.related, stage=excluded.stage, updated_at=excluded.updated_at,
+       explanations=excluded.explanations, vocabulary=excluded.vocabulary`
+  ).bind(draft.user_id, draft.chat_id, draft.date, draft.original, draft.revised, draft.feedback || '',
+    draft.related || 0, draft.stage || 'preview', draft.created_at, draft.updated_at,
+    draft.explanations || '[]', draft.vocabulary || '[]').run();
 }
 
 export async function setDraftStage(db, userId, stage) {
@@ -593,12 +718,12 @@ export async function saveTheme(db, chatId, date, theme, prompt, ts) {
 // ==================== FAQ (v2.1) ====================
 
 export async function getFAQ(db) {
-  const existing = await db.getState(db, 0, 'faq_data');
+  const existing = await getState(db, 0, 'faq_data');
   return existing ? JSON.parse(existing) : [];
 }
 
 export async function setFAQ(db, faqArray) {
-  await db.setState(db, 0, 'faq_data', JSON.stringify(faqArray));
+  await setState(db, 0, 'faq_data', JSON.stringify(faqArray));
 }
 
 export async function addFAQEntry(db, question, answer, lang = 'fa') {
@@ -627,7 +752,7 @@ export async function deleteFAQEntry(db, index) {
 
 export async function logGroqAbuse(db, userId, userMessage, botResponse, reason) {
   const key = 'groq_abuse_log';
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   const logs = existing ? JSON.parse(existing) : [];
   logs.unshift({
     user_id: userId,
@@ -637,39 +762,39 @@ export async function logGroqAbuse(db, userId, userMessage, botResponse, reason)
     timestamp: Date.now()
   });
   if (logs.length > 100) logs.pop();
-  await db.setState(db, 0, key, JSON.stringify(logs));
+  await setState(db, 0, key, JSON.stringify(logs));
 }
 
 export async function getGroqAbuseLogs(db, limit = 20) {
-  const existing = await db.getState(db, 0, 'groq_abuse_log');
+  const existing = await getState(db, 0, 'groq_abuse_log');
   const logs = existing ? JSON.parse(existing) : [];
   return logs.slice(0, limit);
 }
 
 export async function isGroqBanned(db, userId) {
-  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const existing = await getState(db, 0, 'groq_banned_users');
   const banned = existing ? JSON.parse(existing) : [];
   return banned.includes(userId);
 }
 
 export async function banGroqUser(db, userId) {
-  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const existing = await getState(db, 0, 'groq_banned_users');
   const banned = existing ? JSON.parse(existing) : [];
   if (!banned.includes(userId)) {
     banned.push(userId);
-    await db.setState(db, 0, 'groq_banned_users', JSON.stringify(banned));
+    await setState(db, 0, 'groq_banned_users', JSON.stringify(banned));
   }
 }
 
 export async function unbanGroqUser(db, userId) {
-  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const existing = await getState(db, 0, 'groq_banned_users');
   const banned = existing ? JSON.parse(existing) : [];
   const filtered = banned.filter((id) => id !== userId);
-  await db.setState(db, 0, 'groq_banned_users', JSON.stringify(filtered));
+  await setState(db, 0, 'groq_banned_users', JSON.stringify(filtered));
 }
 
 export async function getGroqBannedUsers(db) {
-  const existing = await db.getState(db, 0, 'groq_banned_users');
+  const existing = await getState(db, 0, 'groq_banned_users');
   return existing ? JSON.parse(existing) : [];
 }
 
@@ -677,63 +802,63 @@ export async function getGroqBannedUsers(db) {
 
 export async function addGroqChatMessage(db, userId, role, content) {
   const key = `groq_chat_${userId}`;
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   const messages = existing ? JSON.parse(existing) : [];
   messages.push({ role, content: content.slice(0, 1000), timestamp: Date.now() });
   // Keep last 20 messages for context
   if (messages.length > 20) messages.shift();
-  await db.setState(db, 0, key, JSON.stringify(messages));
+  await setState(db, 0, key, JSON.stringify(messages));
 }
 
 export async function getGroqChatHistory(db, userId) {
   const key = `groq_chat_${userId}`;
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   return existing ? JSON.parse(existing) : [];
 }
 
 export async function clearGroqChatHistory(db, userId) {
   const key = `groq_chat_${userId}`;
-  await db.delState(db, 0, key);
+  await delState(db, 0, key);
 }
 
 // ==================== Custom Rules (v2.1) ====================
 
 export async function getCustomRules(db) {
-  const existing = await db.getState(db, 0, 'custom_rules');
+  const existing = await getState(db, 0, 'custom_rules');
   return existing ? JSON.parse(existing) : null;
 }
 
 export async function setCustomRules(db, rules) {
-  await db.setState(db, 0, 'custom_rules', JSON.stringify(rules));
+  await setState(db, 0, 'custom_rules', JSON.stringify(rules));
 }
 
 export async function resetCustomRules(db) {
-  await db.delState(db, 0, 'custom_rules');
+  await delState(db, 0, 'custom_rules');
 }
 
 // ==================== Vocabulary Suggestions for Admin (v2.1) ====================
 
 export async function addVocabSuggestion(db, suggestion) {
   const key = 'vocab_suggestions_pending';
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   const suggestions = existing ? JSON.parse(existing) : [];
   const id = `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   suggestions.unshift({ id, ...suggestion, created_at: Date.now() });
   // Keep last 500
   if (suggestions.length > 500) suggestions.length = 500;
-  await db.setState(db, 0, key, JSON.stringify(suggestions));
+  await setState(db, 0, key, JSON.stringify(suggestions));
   return id;
 }
 
 export async function getPendingVocabSuggestions(db) {
   const key = 'vocab_suggestions_pending';
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   return existing ? JSON.parse(existing) : [];
 }
 
 export async function getApprovedVocabSuggestions(db) {
   const key = 'vocab_suggestions_approved';
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   return existing ? JSON.parse(existing) : [];
 }
 
@@ -752,8 +877,8 @@ export async function approveVocabSuggestion(db, suggestionId) {
   approved.unshift(suggestion);
   if (approved.length > 1000) approved.length = 1000;
   
-  await db.setState(db, 0, pendingKey, JSON.stringify(pending));
-  await db.setState(db, 0, approvedKey, JSON.stringify(approved));
+  await setState(db, 0, pendingKey, JSON.stringify(pending));
+  await setState(db, 0, approvedKey, JSON.stringify(approved));
   return true;
 }
 
@@ -764,7 +889,7 @@ export async function rejectVocabSuggestion(db, suggestionId) {
   if (idx === -1) return false;
   
   pending.splice(idx, 1);
-  await db.setState(db, 0, pendingKey, JSON.stringify(pending));
+  await setState(db, 0, pendingKey, JSON.stringify(pending));
   return true;
 }
 
@@ -775,21 +900,22 @@ export async function getVocabSuggestionById(db, suggestionId) {
 
 // ==================== Translation Tracking (v2.1) ====================
 
-export async function getTranslationRecord(db, messageId, lang) {
-  const key = `translation_${messageId}_${lang}`;
-  const existing = await db.getState(db, 0, key);
-  return existing ? JSON.parse(existing) : null;
+export async function getTranslationRecord(db, chatId, messageId, lang) {
+  const key = `translation_${chatId}_${messageId}_${lang}`;
+  const existing = await getState(db, 0, key);
+  const record = existing ? JSON.parse(existing) : null;
+  return record && Date.now() - record.created_at < 86400000 ? record : null;
 }
 
-export async function setTranslationRecord(db, messageId, lang, translation) {
-  const key = `translation_${messageId}_${lang}`;
+export async function setTranslationRecord(db, chatId, messageId, lang, translation) {
+  const key = `translation_${chatId}_${messageId}_${lang}`;
   const record = { translation, created_at: Date.now() };
-  await db.setState(db, 0, key, JSON.stringify(record));
+  await setState(db, 0, key, JSON.stringify(record));
 }
 
 export async function getUserTranslationCount(db, userId, since) {
   const key = `translation_count_${userId}`;
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   if (!existing) return 0;
   const data = JSON.parse(existing);
   // Filter by time window
@@ -798,17 +924,17 @@ export async function getUserTranslationCount(db, userId, since) {
 
 export async function incrementTranslationCount(db, userId) {
   const key = `translation_count_${userId}`;
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   const data = existing ? JSON.parse(existing) : [];
   data.push(Date.now());
   // Keep last 1000
   if (data.length > 1000) data.splice(0, data.length - 1000);
-  await db.setState(db, 0, key, JSON.stringify(data));
+  await setState(db, 0, key, JSON.stringify(data));
 }
 
 export async function getGroupTranslationCount(db, chatId, since) {
   const key = `translation_count_group_${chatId}`;
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   if (!existing) return 0;
   const data = JSON.parse(existing);
   return data.filter(t => t >= since).length;
@@ -816,9 +942,9 @@ export async function getGroupTranslationCount(db, chatId, since) {
 
 export async function incrementGroupTranslationCount(db, chatId) {
   const key = `translation_count_group_${chatId}`;
-  const existing = await db.getState(db, 0, key);
+  const existing = await getState(db, 0, key);
   const data = existing ? JSON.parse(existing) : [];
   data.push(Date.now());
   if (data.length > 1000) data.splice(0, data.length - 1000);
-  await db.setState(db, 0, key, JSON.stringify(data));
+  await setState(db, 0, key, JSON.stringify(data));
 }

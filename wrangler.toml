@@ -8,8 +8,11 @@ binding = "DB"
 database_name = "reportbot"
 database_id = "4404bbb7-61fa-4070-ab8b-14c2b07038ff"
 
+[ai]
+binding = "AI"
+
 [triggers]
-crons = ["30 20 * * *", "* * * * *", "30 16 * * *"]  # 00:00 Tehran report / every minute: links, queue, broadcasts / 20:00 Tehran reminders
+crons = ["30 20 * * *", "* * * * *", "30 16 * * *"]  # 00:00 Tehran report / every minute: links, queue, one delivery batch / 20:00 Tehran reminders
 
 [vars]
 # Non-secret environment variables can go here
@@ -17,3 +20,6 @@ crons = ["30 20 * * *", "* * * * *", "30 16 * * *"]  # 00:00 Tehran report / eve
 # Run the Worker close to the D1 database (fewer slow round trips)
 [placement]
 mode = "smart"
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"

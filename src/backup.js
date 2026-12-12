@@ -4,11 +4,11 @@ import { InputFile } from 'grammy';
 const TABLES = [
   'groups', 'members', 'level_groups', 'users', 'queue',
   'reports', 'flags', 'excuses', 'settings',
-  'bot_state', 'support_messages', 'broadcasts',
+  'bot_state', 'support_messages', 'broadcasts', 'group_broadcasts', 'deployment_notices', 'announcement_drafts',
   'report_drafts', 'dictionary_suggestions', 'quiz_questions', 'quiz_answers', 'themes',
 ];
 // transient conversation states inside bot_state
-const SKIP_STATE = /^(support_|reply_|bcast_|bcdraft_|last_|lock_)/;
+const SKIP_STATE = /^(support_|reply_|bcast_|bcdraft_|group_bcast_|ann_edit_|ann_custom_|grpm_|last_|lock_)/;
 
 /** SQL string literal; newlines and semicolons are encoded so any splitter can import it. */
 export function lit(v) {

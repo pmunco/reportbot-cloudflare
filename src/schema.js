@@ -29,41 +29,35 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS quiz_answers (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    question_id INTEGER NOT NULL,\n    user_id INTEGER NOT NULL,\n    selected TEXT NOT NULL,\n    correct INTEGER NOT NULL,\n    created_at INTEGER NOT NULL,\n    UNIQUE(question_id)\n)",
   "CREATE TABLE IF NOT EXISTS themes (\n    chat_id INTEGER PRIMARY KEY,\n    date TEXT NOT NULL,\n    theme TEXT NOT NULL,\n    prompt TEXT NOT NULL,\n    created_at INTEGER NOT NULL\n)",
   "ALTER TABLE reports ADD COLUMN theme_bonus INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE reports ADD COLUMN message_id INTEGER"
+  "ALTER TABLE reports ADD COLUMN message_id INTEGER",
+  "ALTER TABLE report_drafts ADD COLUMN explanations TEXT NOT NULL DEFAULT '[]'",
+  "ALTER TABLE report_drafts ADD COLUMN vocabulary TEXT NOT NULL DEFAULT '[]'",
+  "CREATE TABLE IF NOT EXISTS group_broadcasts (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    text TEXT NOT NULL,\n    chat_ids TEXT NOT NULL,\n    admin_id INTEGER,\n    created_at INTEGER NOT NULL,\n    status TEXT NOT NULL DEFAULT 'running',\n    last_index INTEGER NOT NULL DEFAULT 0,\n    total INTEGER NOT NULL DEFAULT 0,\n    sent INTEGER NOT NULL DEFAULT 0,\n    failed INTEGER NOT NULL DEFAULT 0\n)",
+  "CREATE TABLE IF NOT EXISTS deployment_notices (\n    version_id TEXT PRIMARY KEY,\n    created_at INTEGER NOT NULL,\n    last_user_id INTEGER NOT NULL DEFAULT 0,\n    total INTEGER NOT NULL DEFAULT 0,\n    sent INTEGER NOT NULL DEFAULT 0,\n    failed INTEGER NOT NULL DEFAULT 0,\n    status TEXT NOT NULL DEFAULT 'running'\n)",
+  "CREATE TABLE IF NOT EXISTS announcement_drafts (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    slug TEXT NOT NULL UNIQUE,\n    title TEXT NOT NULL,\n    text TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'draft',\n    provider TEXT,\n    channel_message_id INTEGER,\n    created_at INTEGER NOT NULL,\n    updated_at INTEGER NOT NULL,\n    posted_at INTEGER\n)",
+  "CREATE INDEX IF NOT EXISTS idx_announcement_drafts_created ON announcement_drafts(id DESC)"
 ];
 
-let ready = false;
-let lastTry = 0;
+const initialized = new WeakMap();
 
-/** Check if a column exists in a table. */
-async function columnExists(DB, table, column) {
-  const result = await DB.prepare(`PRAGMA table_info(${table})`).all();
-  return (result.results || []).some((col) => col.name === column);
-}
-
-/** Creates missing tables once per Worker instance (idempotent). */
 export async function ensureSchema(DB) {
-  if (ready) return;
-  if (Date.now() - lastTry < 60000) return;   // after a failure retry at most once a minute
-  lastTry = Date.now();
-  try {
-    // Execute CREATE statements first
-    for (const stmt of SCHEMA) {
-      if (stmt.trim().startsWith('CREATE') || stmt.trim().startsWith('ALTER')) {
-        // For ALTER TABLE ADD COLUMN, check if column exists first
-        if (stmt.trim().startsWith('ALTER TABLE')) {
-          const match = stmt.match(/ALTER TABLE (\w+) ADD COLUMN (\w+)/i);
-          if (match) {
-            const [, table, column] = match;
-            const exists = await columnExists(DB, table, column);
-            if (exists) continue; // skip if column already exists
-          }
-        }
-        await DB.prepare(stmt).run();
+  if (initialized.has(DB)) return initialized.get(DB);
+  const pending = (async () => {
+    const tables = SCHEMA.filter(s => /^CREATE TABLE/i.test(s));
+    const indexes = SCHEMA.filter(s => /^CREATE (UNIQUE )?INDEX/i.test(s));
+    await DB.batch(tables.map(s => DB.prepare(s)));
+    await DB.batch(indexes.map(s => DB.prepare(s)));
+    for (const stmt of SCHEMA.filter(s => /^ALTER/i.test(s))) {
+      const match = stmt.match(/^ALTER TABLE (\w+) ADD COLUMN (\w+)/i);
+      if (!match) throw new Error('Unsupported migration');
+      const [, table, column] = match;
+      const hasColumn = async () => (await DB.prepare('PRAGMA table_info(' + table + ')').all()).results.some(c => c.name === column);
+      if (!await hasColumn()) {
+        try { await DB.prepare(stmt).run(); }
+        catch (e) { if (!await hasColumn()) throw e; }
       }
     }
-    ready = true;
-  } catch (e) {
-    console.error('ensureSchema failed', e);
-  }
+  })();
+  initialized.set(DB, pending);
+  try { await pending; } catch (e) { initialized.delete(DB); throw e; }
 }
