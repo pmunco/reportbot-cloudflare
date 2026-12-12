@@ -2,6 +2,8 @@ node_modules
 .wrangler
 .dev.vars
 dist
+deploy.cmd
+
 # OS files
 .DS_Store
 Thumbs.db
