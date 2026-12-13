@@ -244,7 +244,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" -H "Content-Ty
 1. Add the bot as **admin** with *Invite users*, *Ban users* and *Delete messages* (exclusive groups only need *Delete messages*).
 2. Send `/addgroup` in the group and choose the level (or `/addgroup exclusive`).
 
-**Local development:** create `.dev.vars` with `BOT_TOKEN=...` and `ADMIN_ID=...` (never commit it).
+**Local development:** create `.dev.vars` with `BOT_TOKEN=...` and `ADMIN_ID=...` (never commit it or include it in a ZIP or other distributable archive). If real credentials were included in a published archive or Git history, revoke and rotate them; removing the file from the latest revision does not remove older copies.
 
 ---
 
