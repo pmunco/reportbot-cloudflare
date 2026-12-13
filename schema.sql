@@ -290,3 +290,31 @@ CREATE INDEX IF NOT EXISTS idx_translation_usage_user_time
     ON translation_usage_events(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_translation_usage_chat_time
     ON translation_usage_events(chat_id, created_at);
+
+
+-- ===== v2.8: translation preference, manual group bans, durable analytics =====
+ALTER TABLE users ADD COLUMN translation_lang TEXT;
+
+CREATE TABLE IF NOT EXISTS group_bans (
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    banned_by INTEGER NOT NULL,
+    reason TEXT,
+    created_at INTEGER NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    unbanned_by INTEGER,
+    unbanned_at INTEGER,
+    PRIMARY KEY (chat_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_group_bans_active ON group_bans(chat_id, is_active, user_id);
+
+CREATE TABLE IF NOT EXISTS analytics_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_name TEXT NOT NULL,
+    user_id INTEGER,
+    chat_id INTEGER,
+    properties TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_analytics_event_time ON analytics_events(event_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_analytics_user_time ON analytics_events(user_id, created_at DESC);

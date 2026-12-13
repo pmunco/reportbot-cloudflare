@@ -9,13 +9,13 @@ import { ensureSchema } from '../src/schema.js';
 import * as logic from '../src/logic.js';
 import { getMainMenuVisibility } from '../src/private.js';
 import { APP_VERSION, RELEASE_NOTES, announcementVersion, withVersionFooter } from '../src/release.js';
-import { buildDailyStatusText, refreshDailyStatus } from '../src/status.js';
+import { buildDailyStatusText, refreshDailyStatus, postDailyReports } from '../src/status.js';
 import {
   normalizeWordSelectionInput, toggleSuggestedWord, toggleAllSuggestedWords, addCustomReportWords,
   normalizeTranslationLanguage, extractTranslationSource, registerLearning,
 } from '../src/learning.js';
 import { cleanupChatMessages, cleanupDueMessages } from '../src/message-cleanup.js';
-import { t } from '../src/i18n.js';
+import { t, helpText, BEGINNER_FAQ, BEGINNER_FAQ_CONTEXT } from '../src/i18n.js';
 import { buildBackupSql } from '../src/backup.js';
 
 const openAI = text => Response.json({ choices: [{ message: { content: text } }] });
@@ -582,10 +582,10 @@ test('each Worker version queues a one-time deployment notice in each user langu
     const env = { DB: D, CF_VERSION_METADATA: { id: 'version-2026-12-12' } };
     await seats.deliveryTick(bot, env);
     assert.deepEqual(delivered.map(x => x.chatId), [11, 22, 33]);
-    assert.match(delivered[0].text, /ربات به نسخه v2\.7\.2 به‌روزرسانی شد/);
+    assert.match(delivered[0].text, /ربات به نسخه v2\.8\.0 به‌روزرسانی شد/);
     assert.match(delivered[0].text, /\/start/);
-    assert.match(delivered[1].text, /bot has been updated to v2\.7\.2/);
-    assert.match(delivered[2].text, /Bot wurde auf v2\.7\.2 aktualisiert/);
+    assert.match(delivered[1].text, /bot has been updated to v2\.8\.0/);
+    assert.match(delivered[2].text, /Bot wurde auf v2\.8\.0 aktualisiert/);
     const notice = await db.getDeploymentNotice(D, 'version-2026-12-12');
     assert.equal(notice.status, 'done');
     // A second cron tick for the same Worker version must not send duplicate notices.
@@ -594,7 +594,7 @@ test('each Worker version queues a one-time deployment notice in each user langu
   } finally { D.close(); }
 });
 
-test('v2.7 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
+test('v2.8 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
   const D = sqliteD1();
   try {
     await ensureSchema(D);
@@ -607,13 +607,13 @@ test('v2.7 release metadata creates a versioned draft and one admin review remin
     await seats.deliveryTick(bot, env);
     const reminder = delivered.find(x => x.chatId === 99);
     assert.ok(reminder, 'admin receives a private release reminder');
-    assert.match(reminder.text, /Strenger Lehrer v2\.7\.2 deployed/);
+    assert.match(reminder.text, /Strenger Lehrer v2\.8\.0 deployed/);
     assert.match(reminder.text, /not been published automatically/);
     const drafts = await db.listAnnouncementDrafts(D, 10);
     const draft = drafts.find(x => x.slug === 'release-worker-version-v2-7');
     assert.ok(draft, 'deployment creates an editable release draft');
-    assert.match(draft.title, /v2\.7\.2/);
-    assert.match(draft.text, /نسخه ربات: v2\.7\.2/);
+    assert.match(draft.title, /v2\.8\.0/);
+    assert.match(draft.text, /نسخه ربات: v2\.8\.0/);
     assert.match(draft.text, /Strenger Lehrer/);
     assert.match(draft.text, /دستور \/translate/);
     assert.doesNotMatch(draft.text, /پنل ادمین|گزارش مکالمات|CSV|بکاپ|لاگ مدیریتی/i);
@@ -624,13 +624,13 @@ test('v2.7 release metadata creates a versioned draft and one admin review remin
   } finally { D.close(); }
 });
 
-test('v2.7.2 channel announcement footer always stamps the current version without duplicating old footer', () => {
-  const first = withVersionFooter('<b>سلام!</b>', '2.7.2');
-  assert.match(first, /نسخه ربات: v2\.7\.2/);
-  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.7.2');
+test('v2.8 channel announcement footer always stamps the current version without duplicating old footer', () => {
+  const first = withVersionFooter('<b>سلام!</b>', '2.8.0');
+  assert.match(first, /نسخه ربات: v2\.8\.0/);
+  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.8.0');
   assert.equal((second.match(/نسخه ربات:/g) || []).length, 1);
-  assert.match(second, /نسخه ربات: v2\.7\.2/);
-  assert.equal(APP_VERSION, '2.7.2');
+  assert.match(second, /نسخه ربات: v2\.8\.0/);
+  assert.equal(APP_VERSION, '2.8.0');
 });
 
 test('v2.6 AI conversation logs distinguish AI Support, report revisions and dictionary exchanges', async () => {
@@ -856,7 +856,7 @@ test('report workflow reuses the latest revision, attributes group posts, and no
   assert.match(learning, /Report by <a href="tg:\/\/user\?id=/);
   assert.match(learning, /ai\.toTelegramHtml\(draft\.revised\)/);
   assert.match(learning, /length >= limit && translationReady/);
-  assert.match(learning, /if \(lang !== 'de' && !String\(draft\.translation/);
+  assert.match(learning, /if \(!String\(draft\.translation/);
   assert.match(learning, /bot\.callbackQuery\('r:translate'/);
   assert.match(learning, /report_words_/);
   assert.doesNotMatch(learning, /sendVocabularyToAdmin/);
@@ -1237,7 +1237,7 @@ test('v2.6 official Strenger Lehrer brand is used in bot prompts and release dra
   }
   assert.match(ai, /Strenger Lehrer/);
   assert.match(seatsSource, /Strenger Lehrer \$\{versionLabel\} deployed/);
-  assert.match(release, /APP_VERSION = '2\.7\.2'/);
+  assert.match(release, /APP_VERSION = '2\.8\.0'/);
 });
 
 
@@ -1275,11 +1275,12 @@ test('v2.6 direct Contact Admin action exists only in Help and AI Support has no
 
 test('v2.6 admins can use AI Support without learner onboarding', async () => {
   const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const aiSource = await readFile(new URL('../src/ai.js', import.meta.url), 'utf8');
   assert.match(source, /const user = isAdmin\(ctx\.from\.id\) \? await getUser\(ctx\) : await gate\(ctx\)/);
   assert.match(source, /const userRecord = isAdmin\(ctx\.from\.id\) \? await getUser\(ctx\) : await gate\(ctx\)/);
   assert.match(source, /isAdmin\(user\.user_id\) \? false : await db\.isGroqBanned/);
-  assert.match(source, /ai\.filterPublicSupportContext/);
-  assert.match(source, /currentPanelId = Number\(ctx\.callbackQuery/);
+  assert.match(source, /BEGINNER_FAQ_CONTEXT/);
+  assert.match(aiSource, /filterPublicSupportContext/);
 });
 
 test('v2.6 AI answers are converted to Telegram HTML without Markdown asterisks', () => {
@@ -1310,7 +1311,7 @@ test('v2.6 AI Support filters admin-only context and refuses admin-feature quest
   assert.equal(ai.isAdminOnlySupportQuestion('How do I write my daily report?'), false);
 });
 
-test('v2.6 channel release notes are limited to user-facing features', async () => {
+test('v2.8 channel release notes are limited to user-facing features', async () => {
   assert.ok(RELEASE_NOTES.includes('/translate'));
   assert.ok(RELEASE_NOTES.includes('/dictionary'));
   assert.doesNotMatch(RELEASE_NOTES, /پنل ادمین|ارسال همگانی|بکاپ|گزارش مکالمات|CSV|کلید API|Groq|Cloudflare/i);
@@ -1379,7 +1380,7 @@ test('v2.6 announcement drafts include the missing public-facing Persian v2.1 hi
   }
 });
 
-test('historical announcement drafts retain their own version footer, not current v2.7', () => {
+test('historical announcement drafts retain their own version footer, not current v2.8', () => {
   assert.equal(announcementVersion({ slug: 'changelog-v1' }), '1.1–1.8');
   assert.equal(announcementVersion({ slug: 'v2-intro' }), '2.0–2.1');
   assert.equal(announcementVersion({ slug: 'v2.1-ai-reporting' }), '2.1');
@@ -1397,5 +1398,287 @@ test('announcement preview and publish both use the draft historical version', a
   assert.match(source, /withVersionFooter\(publicBody, announcementVersion\(draft\)\)/);
   assert.match(source, /announcement_history_v26_seeded/);
   assert.match(source, /listAnnouncementDrafts\(env\.DB, 10\)/);
-  assert.match(source, /New drafts replace the oldest/);
+  assert.match(source, /allDrafts\.slice\(0, 5\)/);
+  assert.match(source, /Showing the 5 most recent drafts/);
+});
+
+test('v2.8 scheduled daily reports are isolated to registered Telegram groups, never channels', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const today = logic.todayTehran();
+    await db.registerGroup(D, -10001, 'Exclusive learning group');
+    await db.addLevelGroup(D, -10001, 'EXCL');
+    await db.addMember(D, -10001, 101, 'learner101', logic.lastDays(today)[0], 'Learner 101');
+    // Give the exclusive-group learner a real multi-day streak. The channel
+    // must not replace this group's roster or its report history in the grid.
+    for (const [index, date] of logic.lastDays(today).slice(0, 5).entries()) {
+      await db.saveReport(D, -10001, 101, date, `Mein Tagesbericht Nummer ${index} ist heute lang genug.`, `hash101-${index}`, new Date().toISOString(), 0, 501 + index);
+    }
+
+    // Reproduce the old bug: channel subscribers had been written as members and the channel
+    // accidentally appeared in the generic groups/level_groups records.
+    await db.registerGroup(D, -10002, 'Ankündigungen');
+    await db.addLevelGroup(D, -10002, 'B1');
+    await db.addMember(D, -10002, 202, 'channel_subscriber', today, 'Channel Subscriber');
+    await db.setState(D, -10002, 'daily_status_ids', '[880,881]');
+    await db.setState(D, -10002, 'daily_status_date', today);
+    await db.setState(D, -10002, 'last_status', '879');
+
+    const sent = [];
+    const deleted = [];
+    const unpinned = [];
+    const bot = { api: {
+      getChat: async id => id === '@announcements'
+        ? { id: -10002, type: 'channel' }
+        : Number(id) === -10001
+          ? { id: -10001, type: 'supergroup' }
+          : { id: Number(id), type: 'channel' },
+      sendMessage: async (chatId, text) => { sent.push({ chatId, text }); return { message_id: 700 + sent.length }; },
+      pinChatMessage: async () => true,
+      deleteMessage: async (chatId, messageId) => { deleted.push([chatId, messageId]); return true; },
+      unpinChatMessage: async (chatId, messageId) => { unpinned.push([chatId, messageId]); return true; },
+      editMessageText: async () => true,
+    } };
+
+    const posted = await postDailyReports(bot, D, '@announcements');
+    assert.deepEqual(posted, [-10001]);
+    assert.deepEqual(sent.map(x => x.chatId), [-10001]);
+    assert.match(sent[0].text, /🟢/);
+    assert.ok((sent[0].text.match(/🟢/g) || []).length >= 5, 'the exclusive group member’s five-day report streak is preserved');
+    assert.match(sent[0].text, /Learner 101/);
+    assert.doesNotMatch(sent[0].text, /Channel Subscriber/);
+    assert.equal((await db.getDailyReportGroups(D)).some(g => Number(g.chat_id) === -10002), false);
+    assert.deepEqual(await db.getActiveMembers(D, -10002), []);
+    assert.deepEqual(unpinned, [[-10002, 880]]);
+    assert.deepEqual(deleted.filter(([chatId]) => chatId === -10002), [[-10002, 880], [-10002, 881], [-10002, 879]]);
+    assert.equal(await db.getState(D, -10002, 'daily_status_ids'), null);
+    assert.equal(await db.getState(D, -10002, 'daily_status_date'), null);
+    assert.equal(await db.getState(D, -10002, 'last_status'), null);
+    const event = await D.prepare("SELECT COUNT(*) AS n FROM analytics_events WHERE event_name = 'daily_status_published'").first();
+    assert.equal(event.n, 1);
+  } finally { D.close(); }
+});
+
+
+test('v2.8 stale announcement status IDs remain queued for cleanup if Telegram deletion fails', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.registerGroup(D, -10003, 'Legacy announcement channel');
+    await db.addLevelGroup(D, -10003, 'B1');
+    await db.setState(D, -10003, 'daily_status_ids', '[990,991]');
+    let failFirst = true;
+    const bot = { api: {
+      getChat: async () => ({ id: -10003, type: 'channel' }),
+      unpinChatMessage: async () => true,
+      deleteMessage: async (chatId, messageId) => {
+        if (messageId === 990 && failFirst) throw new Error('not enough rights');
+        return true;
+      },
+    } };
+    await postDailyReports(bot, D, '@announcements');
+    assert.equal(await db.getState(D, -10003, 'daily_status_ids'), '[990]');
+    failFirst = false;
+    await postDailyReports(bot, D, '@announcements');
+    assert.equal(await db.getState(D, -10003, 'daily_status_ids'), null);
+  } finally { D.close(); }
+});
+
+test('v2.8 chat_member updates cannot register Telegram channels as learning groups', async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const start = source.indexOf("bot.on('chat_member'");
+  assert.ok(start >= 0);
+  assert.match(source.slice(start, start + 500), /if \(!isGroup\(ctx\)\) return;/);
+  const statusSource = await readFile(new URL('../src/status.js', import.meta.url), 'utf8');
+  assert.match(statusSource, /getDailyReportGroups\(database\)/);
+  assert.match(statusSource, /!\['group', 'supergroup'\]\.includes\(chat\?\.type\)/);
+});
+
+test('v2.8 permanent group bans prevent re-invites until an admin unbans', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.registerGroup(D, -30001, 'B1 group');
+    await db.addLevelGroup(D, -30001, 'B1');
+    await db.upsertUser(D, 303, 'banned_user', 'Banned User');
+    await db.updateUser(D, 303, { lang: 'en' });
+    await db.addInvite(D, 'https://t.me/+banned-link', 303, -30001, 'B1', Date.now() + 3600000);
+    await db.banGroupMember(D, -30001, 303, 900, 'manual /kick');
+    assert.equal(await db.isGroupMemberBanned(D, -30001, 303), true);
+    assert.equal((await seats.requestSeat({ api: {} }, { DB: D }, 303, 'B1')).status, 'banned');
+    await db.enqueue(D, 303, 'B1', 1);
+    await db.enqueue(D, 304, 'B1', 2);
+    assert.equal((await db.peekQueueForGroup(D, 'B1', -30001)).user_id, 304, 'a banned queue entry cannot block eligible learners');
+
+    const calls = [];
+    const bot = { api: { revokeChatInviteLink: async (chatId, link) => calls.push([chatId, link]) } };
+    await assert.rejects(seats.sendInvite(bot, { DB: D }, 303, 'B1', 'https://t.me/+banned-link'), /manually banned/);
+    assert.deepEqual(calls, [[-30001, 'https://t.me/+banned-link']]);
+    assert.equal((await db.getInvite(D, 'https://t.me/+banned-link')).status, 'revoked');
+
+    assert.equal(await db.unbanGroupMember(D, -30001, 303, 900), true);
+    assert.equal(await db.isGroupMemberBanned(D, -30001, 303), false);
+    // The moderation record remains for audit after the active ban is lifted.
+    assert.equal((await db.getGroupBan(D, -30001, 303)).is_active, 0);
+  } finally { D.close(); }
+});
+
+
+test('v2.8 a group full of manually banned queue users does not block the next group at the same level', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.registerGroup(D, -31001, 'First B1 group');
+    await db.registerGroup(D, -31002, 'Second B1 group');
+    await db.addLevelGroup(D, -31001, 'B1');
+    await db.addLevelGroup(D, -31002, 'B1');
+    await db.upsertUser(D, 310, 'banned', 'Banned');
+    await db.upsertUser(D, 311, 'eligible', 'Eligible');
+    await db.banGroupMember(D, -31001, 310, 900, 'manual /kick');
+    await db.banGroupMember(D, -31001, 311, 900, 'manual /kick');
+    await db.enqueue(D, 310, 'B1', 1);
+    await db.enqueue(D, 311, 'B1', 2);
+    assert.equal(await db.peekQueueForGroup(D, 'B1', -31001), null);
+    assert.equal((await db.peekQueueForGroup(D, 'B1', -31002)).user_id, 310);
+
+    const invites = [];
+    let nextInvite = 0;
+    const bot = { api: {
+      getChatMemberCount: async () => 0,
+      getChatAdministrators: async () => [],
+      createChatInviteLink: async chatId => {
+        const invite_link = `https://t.me/+group-${chatId}-${++nextInvite}`;
+        invites.push({ chatId, invite_link });
+        return { invite_link };
+      },
+      sendMessage: async (userId, text) => ({ message_id: userId }),
+      deleteMessage: async () => true,
+      revokeChatInviteLink: async () => true,
+    } };
+    await seats.fillSeats(bot, { DB: D, ADMIN_ID: '900' }, 'B1');
+    assert.equal(invites.length, 2);
+    assert.ok(invites.every(invite => invite.chatId === -31002), 'the next group receives users even when the first group has no eligible queue entries');
+    assert.equal((await db.getQueueRow(D, 310)), null);
+    assert.equal((await db.getQueueRow(D, 311)), null);
+  } finally { D.close(); }
+});
+
+test('v2.8 German UI requires a separate Persian/English translation preference', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.upsertUser(D, 404, 'de_user', 'Deutsch User');
+    await db.updateUser(D, 404, { lang: 'de' });
+    assert.equal(await db.getTranslationLang(D, 404), null);
+    await db.updateUser(D, 404, { translation_lang: 'fa' });
+    assert.equal(await db.getTranslationLang(D, 404), 'fa');
+    // UI-language changes must not overwrite the separate translation choice.
+    await db.updateUser(D, 404, { lang: 'en' });
+    await db.updateUser(D, 404, { lang: 'de' });
+    assert.equal(await db.getTranslationLang(D, 404), 'fa');
+
+    const prompt = ai.revisionPrompt({ text: 'Ich lerne Deutsch.', level: 'A2', lang: 'de', translationLang: 'fa' });
+    assert.match(prompt, /Explain the key mistakes in Deutsch/);
+    assert.match(prompt, /Translate the revised German report faithfully into Persian/);
+    const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+    assert.match(learning, /const translationLang = lang === 'de'[\s\S]*user\.translation_lang/);
+    assert.match(learning, /translation_language_required/);
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(privateSource, /user\.lang === 'de' && !\['fa', 'en'\]\.includes\(user\.translation_lang\)/);
+  } finally { D.close(); }
+});
+
+test('v2.8 FAQ has ten localized AI questions, a free-question button, and durable Q&A logging', async () => {
+  for (const lang of ['en', 'de', 'fa']) assert.equal(BEGINNER_FAQ[lang].length, 10);
+  assert.match(helpText('en'), /General commands/);
+  assert.doesNotMatch(helpText('en'), /\/kick|\/unban/);
+  assert.match(helpText('en', true), /\/kick/);
+  assert.match(helpText('en', true), /\/unban/);
+
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /new InlineKeyboard\(\)\.text\(t\(lang, 'b_ai_support'\), 'ai_support'\)\.row\(\)/);
+  assert.match(source, /faqq:\$\{index\}/);
+  assert.match(source, /bot\.callbackQuery\('faq:ask'/);
+  assert.match(source, /answerSupportQuestion\(ctx, user, question, 'faq'\)/);
+  assert.match(source, /question: text, answer, provider, feature/);
+  assert.match(source, /Do not show/);
+  assert.match(source, /ai_support_log_failed/);
+  assert.equal(BEGINNER_FAQ_CONTEXT.length, 10);
+
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.addAiSupportLog(D, { user_id: 505, lang: 'fa', question: 'چطور وارد گروه شوم؟', answer: 'از منوی سطح گروه اقدام کنید.', feature: 'faq' });
+    await db.addGroqChatMessage(D, 505, 'user', 'چطور وارد گروه شوم؟');
+    await db.addGroqChatMessage(D, 505, 'assistant', 'از منوی سطح گروه اقدام کنید.');
+    await db.logAnalyticsEvent(D, 'ai_support_exchange', { userId: 505, properties: { feature: 'faq' } });
+    await ensureSchema({ ...D });
+    const log = await db.getAiSupportLogs(D, 10);
+    assert.equal(log[0].question, 'چطور وارد گروه شوم؟');
+    assert.equal(log[0].answer, 'از منوی سطح گروه اقدام کنید.');
+    assert.equal(log[0].feature, 'faq');
+    assert.equal((await db.getGroqChatHistory(D, 505)).length, 2);
+    assert.equal((await db.getAnalyticsEvents(D, 10))[0].event_name, 'ai_support_exchange');
+  } finally { D.close(); }
+});
+
+test('v2.8 announcement section has three actions and drafts screen shows only five newest entries', async () => {
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function showAnnouncementList');
+  const end = source.indexOf('async function showAnnouncementDraftList', start);
+  const menu = source.slice(start, end);
+  assert.match(menu, /a:annnew/);
+  assert.match(menu, /a:anndrafts/);
+  assert.match(menu, /a:menu/);
+  assert.equal((menu.match(/\.text\(/g) || []).length, 3);
+  assert.match(source, /const drafts = allDrafts\.slice\(0, 5\)/);
+  assert.match(source, /This screen does not delete older saved drafts/);
+});
+
+test('v2.8 dictionary, AI logs, bans and analytics survive additive schema initialization and are backed up', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.upsertUser(D, 606, 'persist_user', 'Persist User');
+    const wordId = await db.addDictionarySuggestion(D, 606, {
+      word: 'Erfahrung', fa: 'تجربه', en: 'experience', de: 'Erlebnis',
+      wrong_fa: ['الف', 'ب', 'پ'], wrong_en: ['trial', 'test', 'attempt'], wrong_de: ['Probe', 'Test', 'Versuch'],
+    }, 123);
+    await db.addAiSupportLog(D, { user_id: 606, lang: 'en', question: 'How do I join?', answer: 'Use the level menu.', feature: 'ai_support' });
+    await db.banGroupMember(D, -600, 606, 900, 'manual');
+    await db.logAnalyticsEvent(D, 'test_persistent_event', { userId: 606 });
+    await ensureSchema({ ...D });
+
+    assert.equal((await db.getDictionarySuggestion(D, wordId)).word, 'Erfahrung');
+    assert.equal((await db.getAiSupportLogs(D, 10))[0].question, 'How do I join?');
+    assert.equal(await db.isGroupMemberBanned(D, -600, 606), true);
+    assert.equal((await db.getAnalyticsEvents(D, 10))[0].event_name, 'test_persistent_event');
+    const backup = (await buildBackupSql(D)).sql;
+    for (const table of ['dictionary_suggestions', 'ai_support_logs', 'group_bans', 'analytics_events']) {
+      assert.match(backup, new RegExp(`INSERT INTO \\"?${table}\\"?`));
+    }
+  } finally { D.close(); }
+});
+
+test('v2.8 moderation commands are group-admin-only and default rules/labels are corrected', async () => {
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const kickStart = source.indexOf("bot.command('kick'");
+  const unbanStart = source.indexOf("bot.command('unban'", kickStart);
+  const addGroupStart = source.indexOf("bot.command('addgroup'", unbanStart);
+  const kickBlock = source.slice(kickStart, unbanStart);
+  const unbanBlock = source.slice(unbanStart, addGroupStart);
+  assert.match(kickBlock, /if \(!\(await isChatAdmin\(ctx\)\)\)/);
+  assert.match(kickBlock, /ctx\.api\.banChatMember/);
+  assert.doesNotMatch(kickBlock, /ctx\.api\.unbanChatMember/);
+  assert.match(unbanBlock, /if \(!\(await isChatAdmin\(ctx\)\)\)/);
+  assert.match(unbanBlock, /ctx\.api\.unbanChatMember/);
+
+  const rules = t('en', 'rules');
+  assert.match(rules, /Persian\/Arabic-script messages are automatically deleted/);
+  assert.match(rules, /previous 30 days in the same group/);
+  assert.match(rules, /default monthly missed-report limit is 5 days/);
+  assert.match(rules, /Exclusive groups are exempt/);
+  assert.equal(t('en', 'b_help_guide'), '📖 Command guide');
+  assert.match(t('en', 'faq'), /saved in the database and may be reviewed by admins/);
 });

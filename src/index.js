@@ -6,7 +6,7 @@ import * as seats from './seats.js';
 import { registerPrivate } from './private.js';
 import { registerLearning, postDailyThemes } from './learning.js';
 import { replaceMessage } from './replace.js';
-import { refreshDailyStatus } from './status.js';
+import { refreshDailyStatus, postDailyReports } from './status.js';
 import { ensureSchema } from './schema.js';
 import { cleanupChatMessages, cleanupDueMessages } from './message-cleanup.js';
 import { t } from './i18n.js';
@@ -24,18 +24,6 @@ function markSeen(key) {
 
 const isGroup = (ctx) => ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-async function postDailyReport(bot, database) {
-  // At 00:00 Tehran start a fresh current-day grid (all today's entries pending).
-  // It will be edited in place as reports and excuses arrive during the day.
-  for (const group of await db.getGroups(database)) {
-    try {
-      await refreshDailyStatus(bot, database, group.chat_id, { forceNew: true });
-    } catch (e) {
-      console.error(`Daily status failed for chat ${group.chat_id}:`, e);
-    }
-  }
-}
 
 async function cleanup(database) {
   const cutoff = DateTime.now().setZone(logic.TEHRAN).minus({ days: RETENTION_DAYS }).toISODate();
@@ -257,6 +245,85 @@ function createBot(env, executionCtx = null) {
     return say(ctx, 'flag', '🗑 Report invalidated. ✅');
   });
 
+  // Permanent, per-group moderation. Reply to a member's message with /kick or /unban.
+  const resolveModerationTarget = (ctx) => {
+    const repliedUser = ctx.message?.reply_to_message?.from;
+    if (repliedUser?.id) return repliedUser;
+    const id = Number(String(ctx.match || '').trim().split(/\s+/)[0]);
+    return Number.isSafeInteger(id) && id > 0 ? { id, first_name: `User ${id}` } : null;
+  };
+
+  bot.command('kick', async (ctx) => {
+    if (!isGroup(ctx)) return;
+    if (!(await isChatAdmin(ctx))) return say(ctx, 'kick', '⛔ Admins only.');
+    const target = resolveModerationTarget(ctx);
+    if (!target) return say(ctx, 'kick', "👢 Reply to the member's message with /kick, or use /kick USER_ID.");
+    if (target.is_bot || seats.isAdminId(env, target.id)) return say(ctx, 'kick', '⛔ I will not manually ban a bot or configured bot admin.');
+
+    let member;
+    try { member = await ctx.api.getChatMember(ctx.chat.id, target.id); }
+    catch (e) { return say(ctx, 'kick', `❌ Could not check this member: ${htmlEscape(e?.description || e)}`); }
+    if (member.user?.is_bot) return say(ctx, 'kick', '⛔ Bots cannot be kicked with this command.');
+    if (['administrator', 'creator'].includes(member.status)) return say(ctx, 'kick', '⛔ Group administrators cannot be kicked with this command.');
+    const isCurrentMember = member.status === 'member' || (member.status === 'restricted' && member.is_member === true);
+    if (!isCurrentMember) return say(ctx, 'kick', 'ℹ️ This user is not currently a member of this group.');
+
+    const group = await db.getLevelGroup(env.DB, ctx.chat.id);
+    await db.banGroupMember(env.DB, ctx.chat.id, target.id, ctx.from.id, 'manual /kick');
+    try {
+      await ctx.api.banChatMember(ctx.chat.id, target.id);
+    } catch (e) {
+      await db.unbanGroupMember(env.DB, ctx.chat.id, target.id, ctx.from.id).catch(() => {});
+      return say(ctx, 'kick', `❌ Telegram could not ban this member. Check the bot's Ban users permission.
+${htmlEscape(e?.description || e)}`);
+    }
+
+    await db.removeMember(env.DB, ctx.chat.id, target.id).catch(e => console.error('remove kicked member from D1 failed', e?.message || e));
+    await db.removeFromQueue(env.DB, target.id).catch(e => console.error('remove kicked member from queue failed', e?.message || e));
+    for (const invite of await db.getActiveInvitesForUserInChat(env.DB, target.id, ctx.chat.id)) {
+      try { await ctx.api.revokeChatInviteLink(ctx.chat.id, invite.link); } catch {}
+      await db.setInviteStatus(env.DB, invite.link, 'revoked');
+    }
+    const remainingGroups = await db.getUserGroups(env.DB, target.id);
+    const storedUser = await db.getUser(env.DB, target.id);
+    if (!remainingGroups.length && storedUser?.level) await db.updateUser(env.DB, target.id, { level: null });
+    await db.logEvent(env.DB, 'manual_kick', ctx.chat.id, target.id);
+    await db.logAnalyticsEvent(env.DB, 'manual_group_ban', {
+      userId: target.id, chatId: ctx.chat.id, properties: { admin_id: ctx.from.id, level: group?.level || null },
+    }).catch(e => console.warn('manual kick analytics log failed', e?.message || e));
+    await refreshDailyStatus(bot, env.DB, ctx.chat.id).catch(e => console.error('daily status refresh after manual kick failed', e?.message || e));
+    return say(ctx, 'kick', `🚫 ${userMention(target.id, target.first_name || target.username)} was permanently banned from this group. They cannot rejoin or receive another link until an admin uses /unban.`, { parse_mode: 'HTML' });
+  });
+
+  bot.command('unban', async (ctx) => {
+    if (!isGroup(ctx)) return;
+    if (!(await isChatAdmin(ctx))) return say(ctx, 'unban', '⛔ Admins only.');
+    const target = resolveModerationTarget(ctx);
+    if (!target) return say(ctx, 'unban', "🔓 Reply to the user's message with /unban, or use /unban USER_ID.");
+    // Persist the release of the manual ban before asking Telegram to lift its
+    // ban. If D1 is unavailable, leave Telegram's ban in place rather than
+    // accidentally allowing a join that the database would immediately re-ban.
+    let changed = false;
+    try { changed = await db.unbanGroupMember(env.DB, ctx.chat.id, target.id, ctx.from.id); }
+    catch (e) { return say(ctx, 'unban', `❌ Could not update the ban record in the database; the Telegram ban was left unchanged.\n${htmlEscape(e?.message || e)}`); }
+    try { await ctx.api.unbanChatMember(ctx.chat.id, target.id, { only_if_banned: true }); }
+    catch (e) {
+      if (changed) {
+        const previous = await db.getGroupBan(env.DB, ctx.chat.id, target.id).catch(() => null);
+        await db.banGroupMember(env.DB, ctx.chat.id, target.id, previous?.banned_by || ctx.from.id, previous?.reason || 'manual /kick').catch(rollbackError => console.error('manual unban rollback failed', rollbackError?.message || rollbackError));
+      }
+      return say(ctx, 'unban', `❌ Telegram could not unban this user: ${htmlEscape(e?.description || e)}`);
+    }
+    await db.logEvent(env.DB, 'manual_unban', ctx.chat.id, target.id);
+    await db.logAnalyticsEvent(env.DB, 'manual_group_unban', {
+      userId: target.id, chatId: ctx.chat.id, properties: { admin_id: ctx.from.id },
+    }).catch(e => console.warn('manual unban analytics log failed', e?.message || e));
+    return say(ctx, 'unban', changed
+      ? `✅ ${userMention(target.id, target.first_name || target.username)} is unbanned. They must request a new link themselves.`
+      : '✅ Telegram ban removed. No active ReportBot manual-ban record was found; the user must request a new link themselves.',
+      { parse_mode: 'HTML' });
+  });
+
   // ---------- register / unregister level groups ----------
   bot.command('addgroup', async (ctx) => {
     if (!isGroup(ctx)) return ctx.reply('Send /addgroup inside the group you want to register.');
@@ -321,6 +388,9 @@ function createBot(env, executionCtx = null) {
 
   // ---------- joins / leaves ----------
   bot.on('chat_member', async (ctx) => {
+    // Telegram also sends chat_member updates for channels where the bot is admin.
+    // Only learning groups/supergroups may populate the groups and members tables.
+    if (!isGroup(ctx)) return;
     const upd = ctx.chatMember;
     const chat = ctx.chat;
     const oldS = upd.old_chat_member.status;
@@ -336,6 +406,14 @@ function createBot(env, executionCtx = null) {
 
     if (!wasIn && isIn && (newS === 'member' || newS === 'restricted')) {
       if (user.is_bot) return;
+
+      if (await db.isGroupMemberBanned(env.DB, chat.id, user.id)) {
+        try { await ctx.api.banChatMember(chat.id, user.id); }
+        catch (e) { await seats.notifyAdmins(bot, env, `⚠️ A manually banned member rejoined group <code>${chat.id}</code>, but I could not re-ban them: ${htmlEscape(e?.description || e)}`, { parse_mode: 'HTML' }); }
+        await db.removeMember(env.DB, chat.id, user.id);
+        await db.logEvent(env.DB, 'manual_ban_rejoin_blocked', chat.id, user.id);
+        return;
+      }
 
       if (lg && lg.level !== seats.EXCL && !seats.isAdminId(env, user.id)) {
         const link = upd.invite_link?.invite_link;
@@ -489,7 +567,7 @@ export default {
     const bot = seats.cronBot(Bot, env);
     if (event.cron === '30 20 * * *') {          // 00:00 Tehran
       try { await seats.clearPreviousDayReminders(bot, env); } catch (e) { console.error('clearPreviousDayReminders failed', e); }
-      try { await postDailyReport(bot, env.DB); } catch (e) { console.error('postDailyReport failed', e); }
+      try { await postDailyReports(bot, env.DB, env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL); } catch (e) { console.error('postDailyReports failed', e); }
       try { await postDailyThemes(bot, env); } catch (e) { console.error('postDailyThemes failed', e); }
       try { await seats.enforceMissedDays(bot, env); } catch (e) { console.error('enforceMissedDays failed', e); }
       try { await cleanup(env.DB); } catch (e) { console.error('cleanup failed', e); }

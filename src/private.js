@@ -4,7 +4,7 @@ import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import * as ai from './ai.js';
-import { t, helpText, LANGS, getDefaultRules } from './i18n.js';
+import { t, helpText, LANGS, BEGINNER_FAQ, BEGINNER_FAQ_CONTEXT, getDefaultRules } from './i18n.js';
 import { replaceMessage } from './replace.js';
 import { buildBackupSql, backupFile } from './backup.js';
 import { refreshDailyStatus } from './status.js';
@@ -81,6 +81,25 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     return show(ctx, t('en', 'pick_lang'), kb);
   }
 
+  async function showTranslationLanguage(ctx, user, returnTo = 'onboarding', note = '') {
+    await db.setState(env.DB, 0, `translation_lang_return_${user.user_id}`, returnTo);
+    const kb = new InlineKeyboard()
+      .text(`${user.translation_lang === 'fa' ? '✅' : '🇮🇷'} فارسی`, 'tlang:fa')
+      .text(`${user.translation_lang === 'en' ? '✅' : '🇬🇧'} English`, 'tlang:en');
+    if (returnTo === 'settings') kb.row().text(t(user.lang, 'b_back'), 'settings');
+    return show(ctx, withNote(note, t(user.lang || 'de', 'translation_language_prompt')), kb);
+  }
+
+  async function finishLanguageSelection(ctx, user, note = '') {
+    if (!user.rules_ok) return showRules(ctx, user, true, note);
+    const inChannel = await checkChannelMembership(ctx, user.user_id);
+    if (!inChannel) return showChannelJoin(ctx, user, note);
+    const returnTo = await db.getState(env.DB, 0, `lang_return_${user.user_id}`);
+    await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
+    if (returnTo === 'settings') return showSettings(ctx, user, note);
+    return showMenu(ctx, user, note);
+  }
+
   async function showRules(ctx, user, withAccept, note = '') {
     const kb = new InlineKeyboard();
     if (withAccept) kb.text(t(user.lang, 'rules_btn'), 'rules:ok');
@@ -135,6 +154,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     const kb = new InlineKeyboard()
       .text(t(lang, 'b_rem', { state: t(lang, user.reminders ? 'on' : 'off') }), 'rem').row()
       .text(t(lang, 'b_lang'), 'langmenu').row();
+    if (lang === 'de') kb.text(t(lang, 'b_translation_language', { language: user.translation_lang === 'fa' ? 'فارسی' : 'English' }), 'translationlangmenu').row();
     if (user.level) kb.text(t(lang, 'b_change'), 'chg_settings').row();
     kb.text(t(lang, 'b_back'), 'menu');
     return show(ctx, withNote(note, t(lang, 'settings_title')), kb);
@@ -142,11 +162,131 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
   async function showHelpMenu(ctx, lang) {
     const kb = new InlineKeyboard()
-      .text(t(lang, 'b_faq'), 'faq').text(t(lang, 'b_ai_support'), 'ai_support').row()
+      .text(t(lang, 'b_faq'), 'faq').row()
       .text(t(lang, 'b_help_guide'), 'help:guide').text(t(lang, 'b_rules'), 'rules').row()
       .text(t(lang, 'b_contact_admin'), 'sup').row()
       .text(t(lang, 'b_back'), 'menu');
     return show(ctx, `${t(lang, 'b_help')}\n\n${t(lang, 'help_menu_prompt')}`, kb);
+  }
+
+  function faqKeyboard(lang) {
+    const questions = BEGINNER_FAQ[lang] || BEGINNER_FAQ.en;
+    const kb = new InlineKeyboard().text(t(lang, 'b_ai_support'), 'ai_support').row();
+    questions.forEach((question, index) => {
+      const label = `${index + 1}. ${question}`;
+      kb.text(label.length > 62 ? `${label.slice(0, 59)}…` : label, `faqq:${index}`).row();
+    });
+    kb.text(t(lang, 'b_ask_question'), 'faq:ask').row()
+      .text(t(lang, 'b_back'), 'help');
+    return kb;
+  }
+
+  async function showFaqMenu(ctx, user, lang = user.lang || 'en') {
+    const intro = t(lang, 'faq');
+    return show(ctx, `${t(lang, 'faq_title')}\n\n${intro}`, faqKeyboard(lang));
+  }
+
+  async function openAiSupport(ctx, user, lang = user.lang || 'en') {
+    const banned = isAdmin(user.user_id) ? false : await db.isGroqBanned(env.DB, user.user_id);
+    if (banned) return show(ctx, t(lang, 'ai_banned'), new InlineKeyboard().text(t(lang, 'b_back'), 'help'));
+    await Promise.all(['report_mode_', 'support_', 'report_words_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
+    await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
+    await db.logAnalyticsEvent(env.DB, 'ai_support_started', { userId: user.user_id }).catch(e => console.warn('AI support analytics log failed', e?.message || e));
+    const kb = new InlineKeyboard()
+      .text(t(lang, 'b_clear_chat'), 'ai_support:clear').row()
+      .text(t(lang, 'b_back'), 'help');
+    return show(ctx, `${t(lang, 'ai_support_title')}\n\n${t(lang, 'ai_support_prompt')}`, kb);
+  }
+
+  async function answerSupportQuestion(ctx, user, question, feature = 'ai_support') {
+    const lang = user.lang || 'en';
+    const text = String(question || '').trim().slice(0, 4000);
+    if (!text) return openAiSupport(ctx, user, lang);
+    // Switching into AI Support/FAQ must leave any report or admin-support input mode.
+    await Promise.all(['report_mode_', 'support_', 'report_words_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
+    const banned = isAdmin(user.user_id) ? false : await db.isGroqBanned(env.DB, user.user_id);
+    if (banned) return show(ctx, t(lang, 'ai_banned'), new InlineKeyboard().text(t(lang, 'b_back'), 'help'));
+
+    let answer = '';
+    let provider = 'unavailable';
+    try {
+      if (ai.isAdminOnlySupportQuestion(text)) {
+        const answers = {
+          en: 'That option is not part of the regular user features. Please return to Help to see the features available to you.',
+          de: 'Diese Option gehört nicht zu den normalen Nutzerfunktionen. Gehe bitte zurück zu Help, um die verfügbaren Funktionen zu sehen.',
+          fa: 'این مورد جزو امکانات کاربران عادی نیست. برای دیدن قابلیت‌هایی که در اختیار شماست، به بخش Help برگردید.',
+        };
+        answer = answers[lang] || answers.en;
+        provider = 'policy';
+      } else {
+        const [storedFaq, channelMessages, history] = await Promise.all([
+          db.getFAQ(env.DB),
+          ai.getLastChannelMessages(env),
+          db.getGroqChatHistory(env.DB, user.user_id),
+        ]);
+        const faq = [...BEGINNER_FAQ_CONTEXT, ...(storedFaq || [])];
+        const userLevel = user.level || null;
+        const result = await ai.groqSupportChat(env, lang, userLevel, user.user_id, text, faq, channelMessages, history);
+        provider = result.provider || 'AI';
+        answer = String(result.response || '').trim();
+        if (!answer) throw new Error('AI Support returned an empty answer.');
+
+        const abuse = ai.detectAbuse(text, answer);
+        if (abuse.detected) {
+          await db.logGroqAbuse(env.DB, user.user_id, text, answer, abuse.reason);
+          const displayName = user.first_name || user.username || `User ${user.user_id}`;
+          const adminNote = `🚨 <b>ABUSE DETECTED</b>\nUser: <a href="tg://user?id=${Number(user.user_id)}">${escHtml(displayName)}</a> (ID <code>${Number(user.user_id)}</code>)\nReason: ${escHtml(abuse.reason)}\nUser msg: ${escHtml(text.slice(0, 200))}\nBot response: ${escHtml(answer.slice(0, 200))}`;
+          for (const adminId of seats.adminIds(env)) {
+            try {
+              const adminKb = new InlineKeyboard()
+                .text('🚫 Ban from AI', `a:ai:ban:${user.user_id}`)
+                .text('⚠️ Warn Only', `a:ai:warn:${user.user_id}`).row()
+                .text('✅ Dismiss', `a:ai:dismiss:${user.user_id}`);
+              await bot.api.sendMessage(adminId, adminNote, { reply_markup: adminKb, parse_mode: 'HTML' });
+            } catch (e) { console.error('Admin notify failed', adminId, e?.description || e); }
+          }
+          answer = {
+            en: '⚠️ I cannot help with that request. An admin has been notified.',
+            de: '⚠️ Bei dieser Anfrage kann ich nicht helfen. Ein Admin wurde informiert.',
+            fa: '⚠️ نمی‌توانم به این درخواست کمک کنم. ادمین مطلع شد.',
+          }[lang] || '⚠️ I cannot help with that request. An admin has been notified.';
+        }
+      }
+    } catch (e) {
+      console.error('AI support response failed', e?.message || e);
+      answer = t(lang, 'ai_support_error');
+      provider = 'unavailable';
+    }
+
+    // The audit table is the durable source of truth for AI Q&A. Do not show
+    // an answer if its question/answer pair could not be saved to D1.
+    try {
+      await db.addAiSupportLog(env.DB, {
+        user_id: user.user_id, username: user.username, first_name: user.first_name,
+        lang, question: text, answer, provider, feature, created_at: seats.nowSec(),
+      });
+    } catch (logError) {
+      console.error('AI Support audit log failed', logError?.message || logError);
+      await db.delState(env.DB, 0, `ai_support_${user.user_id}`).catch(() => {});
+      await seats.notifyAdmins(bot, env,
+        `⚠️ AI Q&A could not be saved to D1. No answer was delivered. User ID: ${user.user_id}; feature: ${feature}.`);
+      return show(ctx, t(lang, 'ai_support_log_failed'),
+        new InlineKeyboard().text(t(lang, 'b_back'), 'faq'));
+    }
+    // Recent context is also persisted, but the complete audit rows above are
+    // retained independently of the 20-message context window or Clear Chat.
+    await db.addGroqChatMessage(env.DB, user.user_id, 'user', text).catch(e => console.warn('AI Support user context save failed', e?.message || e));
+    await db.addGroqChatMessage(env.DB, user.user_id, 'assistant', answer).catch(e => console.warn('AI Support answer context save failed', e?.message || e));
+    await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec())).catch(e => console.warn('AI Support mode save failed', e?.message || e));
+    await db.logAnalyticsEvent(env.DB, 'ai_support_exchange', {
+      userId: user.user_id, properties: { feature, provider, language: lang },
+    }).catch(e => console.warn('AI Support analytics save failed', e?.message || e));
+
+    const kb = new InlineKeyboard()
+      .text(t(lang, 'b_clear_chat'), 'ai_support:clear').row()
+      .text(t(lang, 'b_ask_question'), 'faq:ask').row()
+      .text(t(lang, 'b_back'), 'help');
+    return show(ctx, ai.toTelegramHtml(answer), kb, { parse_mode: 'HTML', disable_web_page_preview: true });
   }
 
   // Check if user is member of announcements channel
@@ -164,6 +304,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   async function gate(ctx) {
     const user = await getUser(ctx);
     if (!user.lang) { await showLang(ctx); return null; }
+    if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) {
+      await showTranslationLanguage(ctx, user, 'onboarding');
+      return null;
+    }
     if (!user.rules_ok) { await showRules(ctx, user, true); return null; }
     // Check channel membership (after rules)
     const inChannel = await checkChannelMembership(ctx, user.user_id);
@@ -202,6 +346,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
   async function reportSeatResult(ctx, lang, res) {
     if (res.status === 'cooldown') return show(ctx, t(lang, 'cooldown', { days: res.days }), backKb(lang));
+    if (res.status === 'banned') return show(ctx, t(lang, 'group_banned'), backKb(lang));
     if (res.status === 'invited') return show(ctx, t(lang, 'invite_sent'), backKb(lang));
     if (res.status === 'member') return show(ctx, t(lang, 'already_member', { level: levelLabel(res.level) }), backKb(lang));
     if (res.status === 'queued') {
@@ -245,7 +390,14 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       return showHelpMenu(ctx, lang);
     }
     const lang = u?.lang || 'de';
-    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'help', () => ctx.reply(helpText(lang)));
+    let includeAdmin = isAdmin(ctx.from.id);
+    if (!includeAdmin && ['group', 'supergroup'].includes(ctx.chat.type)) {
+      try {
+        const member = await ctx.api.getChatMember(ctx.chat.id, ctx.from.id);
+        includeAdmin = member.status === 'administrator' || member.status === 'creator';
+      } catch { /* do not expose admin commands if Telegram cannot verify the role */ }
+    }
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'help', () => ctx.reply(helpText(lang, includeAdmin)));
   });
 
   async function infoCommand(ctx, kind) {
@@ -253,14 +405,14 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (ctx.chat.type === 'private') {
       const user = await gate(ctx);
       if (!user) return;
-      return kind === 'rules'
-        ? showRules(ctx, user, false)
-        : show(ctx, t(user.lang, 'faq'), backKb(user.lang));
+      return kind === 'rules' ? showRules(ctx, user, false) : showFaqMenu(ctx, user, user.lang);
     }
     const u = await db.getUser(env.DB, ctx.from.id);
     const lang = u?.lang || 'de';
     await dmThenNote(ctx, lang, (api) => replaceMessage(api, env.DB, ctx.from.id, 'screen',
-      () => api.sendMessage(ctx.from.id, t(lang, kind), { reply_markup: backKb(lang) })));
+      () => api.sendMessage(ctx.from.id, kind === 'faq' ? t(lang, 'faq') : t(lang, kind), {
+        reply_markup: kind === 'faq' ? faqKeyboard(lang) : backKb(lang),
+      })));
   }
   bot.command('rules', (ctx) => infoCommand(ctx, 'rules'));
   bot.command('faq', (ctx) => infoCommand(ctx, 'faq'));
@@ -343,6 +495,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     await db.delState(env.DB, ctx.from.id, 'deployment_notice_message_id');
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
+    if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) return showTranslationLanguage(ctx, user, 'onboarding');
     if (!user.rules_ok) return showRules(ctx, user, true);
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) return showChannelJoin(ctx, user);
@@ -353,25 +506,48 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     await ctx.answerCallbackQuery().catch(() => {});
     await getUser(ctx);
     const lang = ctx.match[1];
+    // The translation target is a separate preference. Changing the bot UI
+    // language must not erase a German user's previously selected target.
     await db.updateUser(env.DB, ctx.from.id, { lang });
     const user = await db.getUser(env.DB, ctx.from.id);
     const note = t(lang, 'lang_set');
-    if (!user.rules_ok) return showRules(ctx, user, true, note);
-    // Check channel membership after rules
-    const inChannel = await checkChannelMembership(ctx, user.user_id);
-    if (!inChannel) return showChannelJoin(ctx, user, note);
-    const returnTo = await db.getState(env.DB, 0, `lang_return_${user.user_id}`);
-    await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
-    if (returnTo === 'settings') return showSettings(ctx, user, note);
-    return showMenu(ctx, user, note);
+    if (lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) {
+      const returnTo = await db.getState(env.DB, 0, `lang_return_${user.user_id}`);
+      return showTranslationLanguage(ctx, user, returnTo === 'settings' ? 'settings' : 'onboarding', note);
+    }
+    return finishLanguageSelection(ctx, user, note);
+  });
+
+  bot.callbackQuery(/^tlang:(fa|en)$/, async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    const user = await getUser(ctx);
+    if (user.lang !== 'de') return showMenu(ctx, user);
+    const translationLang = ctx.match[1];
+    await db.updateUser(env.DB, user.user_id, { translation_lang: translationLang });
+    await db.logAnalyticsEvent(env.DB, 'translation_language_selected', {
+      userId: user.user_id, properties: { ui_language: 'de', translation_language: translationLang },
+    }).catch(e => console.warn('translation preference analytics log failed', e?.message || e));
+    const updated = await db.getUser(env.DB, user.user_id);
+    const returnTo = await db.getState(env.DB, 0, `translation_lang_return_${user.user_id}`);
+    await db.delState(env.DB, 0, `translation_lang_return_${user.user_id}`);
+    const note = t(updated.lang, 'translation_language_saved');
+    if (returnTo === 'settings') {
+      await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
+      return showSettings(ctx, updated, note);
+    }
+    return finishLanguageSelection(ctx, updated, note);
   });
 
   bot.callbackQuery('rules:ok', async (ctx) => {
     await ctx.answerCallbackQuery().catch(() => {});
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
+    if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) return showTranslationLanguage(ctx, user, 'onboarding');
     await db.updateUser(env.DB, ctx.from.id, { rules_ok: 1 });
-    return showMenu(ctx, { ...user, rules_ok: 1 }, t(user.lang, 'rules_accepted'));
+    const updated = { ...user, rules_ok: 1 };
+    const inChannel = await checkChannelMembership(ctx, user.user_id);
+    if (!inChannel) return showChannelJoin(ctx, updated, t(user.lang, 'rules_accepted'));
+    return showMenu(ctx, updated, t(user.lang, 'rules_accepted'));
   });
 
   bot.callbackQuery('channel:confirm', async (ctx) => {
@@ -381,6 +557,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     await db.delState(env.DB, ctx.chat.id, 'last_screen');
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
+    if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) return showTranslationLanguage(ctx, user, 'onboarding');
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) {
       return show(ctx, t(user.lang, 'channel_not_joined_bilingual'), new InlineKeyboard()
@@ -398,65 +575,37 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     return showLang(ctx, true, lang, 'settings');
   }));
 
+  bot.callbackQuery('translationlangmenu', guarded(async (ctx, user, lang) => {
+    if (lang !== 'de') return showSettings(ctx, user);
+    return showTranslationLanguage(ctx, user, 'settings');
+  }));
+
   bot.callbackQuery('menu', guarded((ctx, user) => showMenu(ctx, user)));
   bot.callbackQuery('settings', guarded(async (ctx, user) => {
     await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
     return showSettings(ctx, user);
   }));
   bot.callbackQuery('rules', guarded((ctx, user) => showRules(ctx, user, false)));
-  bot.callbackQuery('faq', guarded(async (ctx, user, lang) => {
-    const faq = (await db.getFAQ(env.DB)).filter(entry =>
-      ai.filterPublicSupportContext([`${entry.question}\n${entry.answer}`]).length > 0
-    );
-    const channelMessages = ai.filterPublicSupportContext(
-      (await ai.getLastChannelMessages(env)).map(message => message.text)
-    ).map(text => ({ text }));
-    const kb = new InlineKeyboard()
-      .text(t(lang, 'b_ai_support'), 'ai_support')
-      .row()
-      .text(t(lang, 'b_back'), 'help');
-    let text = t(lang, 'faq_title') + '\n\n';
-    if (faq.length) {
-      faq.forEach((f, i) => { text += `${i+1}. ❓ ${f.question}\n   💡 ${f.answer}\n\n`; });
-    } else {
-      text += t(lang, 'faq_empty') + '\n\n';
-    }
-    text += t(lang, 'channel_messages_title') + '\n\n';
-    if (channelMessages.length) {
-      channelMessages.forEach((m, i) => { text += `${i+1}. ${m.text.slice(0, 200)}...\n\n`; });
-    } else {
-      text += t(lang, 'channel_messages_empty') + '\n\n';
-    }
-    return show(ctx, text, kb);
+  bot.callbackQuery('faq', guarded(async (ctx, user, lang) => showFaqMenu(ctx, user, lang)));
+  bot.callbackQuery(/^faqq:(\d{1,2})$/, guarded(async (ctx, user, lang) => {
+    const index = Number(ctx.match[1]);
+    const question = (BEGINNER_FAQ[lang] || BEGINNER_FAQ.en)[index];
+    if (!question) return showFaqMenu(ctx, user, lang);
+    return answerSupportQuestion(ctx, user, question, 'faq');
   }));
+  bot.callbackQuery('faq:ask', guarded(async (ctx, user, lang) => openAiSupport(ctx, user, lang)));
   bot.callbackQuery('help', guarded(async (ctx, user, lang) => {
     await db.delState(env.DB, 0, `ai_support_${user.user_id}`);
     return showHelpMenu(ctx, lang);
   }));
   bot.callbackQuery('help:guide', guarded((ctx, user, lang) =>
-    show(ctx, helpText(lang), new InlineKeyboard().text(t(lang, 'b_back'), 'help'))));
+    show(ctx, helpText(lang, isAdmin(ctx.from.id)), new InlineKeyboard().text(t(lang, 'b_back'), 'help'))));
 
-  bot.callbackQuery('ai_support', guarded(async (ctx, user, lang) => {
-    // Admins must be able to test the same user-facing AI Support flow even if
-    // their admin account was never enrolled as a learner.
-    const banned = isAdmin(user.user_id) ? false : await db.isGroqBanned(env.DB, user.user_id);
-    if (banned) {
-      return show(ctx, t(lang, 'ai_banned'), new InlineKeyboard()
-        .text(t(lang, 'b_back'), 'help'));
-    }
-    const kb = new InlineKeyboard()
-      .text(t(lang, 'b_clear_chat'), 'ai_support:clear')
-      .row()
-      .text(t(lang, 'b_back'), 'help');
-    await Promise.all(['report_mode_', 'support_', 'report_words_'].map(prefix => db.delState(env.DB, 0, prefix + user.user_id)));
-    // Set state to enable AI support chat mode
-    await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
-    return show(ctx, `${t(lang, 'ai_support_title')}\n\n${t(lang, 'ai_support_prompt')}`, kb);
-  }));
+  bot.callbackQuery('ai_support', guarded(async (ctx, user, lang) => openAiSupport(ctx, user, lang)));
 
   bot.callbackQuery('ai_support:clear', guarded(async (ctx, user, lang) => {
     await db.clearGroqChatHistory(env.DB, user.user_id);
-    return show(ctx, '✅ Chat history cleared.', new InlineKeyboard()
+    return show(ctx, t(lang, 'ai_chat_cleared'), new InlineKeyboard()
       .text(t(lang, 'b_ai_support'), 'ai_support')
       .row()
       .text(t(lang, 'b_back'), 'help'));
@@ -716,7 +865,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
           await ctx.deleteMessage().catch(() => {});
           return show(ctx, '✅ Draft saved. Open it again to review the saved version.',
             new InlineKeyboard().text('👁 Open updated draft', `a:annopen:${draftId}`)
-              .text('📣 Announcement list', 'a:ann'));
+              .text('📝 Drafts', 'a:anndrafts'));
         }
       }
 
@@ -884,147 +1033,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       return; // handled by learning module
     }
 
-    // Check for AI support chat mode
+    // AI Support questions and FAQ follow-ups use one response path so every
+    // question/answer pair is recorded consistently in the persistent D1 audit log.
     const aiSupportState = await db.getState(env.DB, 0, `ai_support_${user.user_id}`);
-    if (aiSupportState) {
-      // Admins can test the same user-facing AI Support flow even if their
-      // account is listed in the user moderation table.
-      const banned = isAdmin(user.user_id) ? false : await db.isGroqBanned(env.DB, user.user_id);
-      if (banned) {
-        return show(ctx, t(user.lang, 'ai_banned'), new InlineKeyboard()
-          .text(t(user.lang, 'b_back'), 'help'));
-      }
-
-      // No temporary status message: keep the chat history clean.
-      try {
-        // Enforce the public/user-only boundary deterministically before either
-        // Groq or Cloudflare receives the question.
-        if (ai.isAdminOnlySupportQuestion(text)) {
-          const answers = {
-            en: 'That option is not part of the regular user features. Please return to Help to see the features available to you.',
-            de: 'Diese Option gehört nicht zu den normalen Nutzerfunktionen. Gehe bitte zurück zu Help, um die verfügbaren Funktionen zu sehen.',
-            fa: 'این مورد جزو امکانات کاربران عادی نیست. برای دیدن قابلیت‌هایی که در اختیار شماست، به بخش Help برگردید.',
-          };
-          const answer = answers[user.lang] || answers.en;
-          try {
-            await db.addAiSupportLog(env.DB, {
-              user_id: user.user_id, username: user.username, first_name: user.first_name,
-              lang: user.lang, question: text, answer, provider: 'policy',
-              feature: 'ai_support', created_at: seats.nowSec(),
-            });
-          } catch (logError) { console.error('AI Support policy log failed', logError?.message || logError); }
-          await db.addGroqChatMessage(env.DB, user.user_id, 'user', text);
-          await db.addGroqChatMessage(env.DB, user.user_id, 'assistant', answer);
-          await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
-          const policyKb = new InlineKeyboard()
-            .text(t(user.lang, 'b_clear_chat'), 'ai_support:clear')
-            .row()
-            .text(t(user.lang, 'b_back'), 'help');
-          return show(ctx, ai.toTelegramHtml(answer), policyKb, { parse_mode: 'HTML' });
-        }
-
-        // Get FAQ, channel messages, and chat history
-        const [faq, channelMessages, history] = await Promise.all([
-          db.getFAQ(env.DB),
-          ai.getLastChannelMessages(env),
-          db.getGroqChatHistory(env.DB, user.user_id)
-        ]);
-        
-        // Get user level for context
-        const userLevel = user.level || null;
-        
-        // Call Groq
-        const { response, provider } = await ai.groqSupportChat(env, user.lang, userLevel, user.user_id, text, faq, channelMessages, history);
-        // Persist the answer the user actually receives (best-effort; logging must not block support).
-        const logSupportAnswer = async (answer) => {
-          try { await db.addAiSupportLog(env.DB, { user_id: user.user_id, username: user.username, first_name: user.first_name, lang: user.lang, question: text, answer, provider, feature: 'ai_support', created_at: seats.nowSec() }); }
-          catch (logError) { console.error('AI Support audit log failed', logError?.message || logError); }
-        };
-        
-        // Check for abuse (prompt injection, harmful content)
-        const abuse = ai.detectAbuse(text, response);
-        // Check for off-topic
-        const offTopic = { detected: false };
-        
-        let shouldNotifyAdmin = false;
-        let adminNote = '';
-        
-        if (abuse.detected) {
-          await db.logGroqAbuse(env.DB, user.user_id, text, response, abuse.reason);
-          shouldNotifyAdmin = true;
-          const displayName = user.first_name || user.username || `User ${user.user_id}`;
-          adminNote = `🚨 <b>ABUSE DETECTED</b>\nUser: <a href="tg://user?id=${Number(user.user_id)}">${escHtml(displayName)}</a> (ID <code>${Number(user.user_id)}</code>)\nReason: ${escHtml(abuse.reason)}\nUser msg: ${escHtml(text.slice(0, 200))}\nBot response: ${escHtml(response.slice(0, 200))}`;
-        }
-        
-        if (offTopic.detected) {
-          await db.logGroqAbuse(env.DB, user.user_id, text, response, 'off_topic: ' + offTopic.reason);
-          shouldNotifyAdmin = true;
-          const displayName = user.first_name || user.username || `User ${user.user_id}`;
-          adminNote = `📋 <b>OFF-TOPIC DETECTED</b>\nUser: <a href="tg://user?id=${Number(user.user_id)}">${escHtml(displayName)}</a> (ID <code>${Number(user.user_id)}</code>)\nReason: ${escHtml(offTopic.reason)}\nUser msg: ${escHtml(text.slice(0, 200))}\nBot response: ${escHtml(response.slice(0, 200))}`;
-        }
-        
-        if (shouldNotifyAdmin) {
-          // Notify admin for decision (don't auto-ban)
-          for (const adminId of seats.adminIds(env)) {
-            try {
-              const kb = new InlineKeyboard()
-                .text('🚫 Ban from AI', `a:ai:ban:${user.user_id}`)
-                .text('⚠️ Warn Only', `a:ai:warn:${user.user_id}`)
-                .row()
-                .text('✅ Dismiss', `a:ai:dismiss:${user.user_id}`);
-              await bot.api.sendMessage(adminId, adminNote, { reply_markup: kb, parse_mode: 'HTML' });
-            } catch (e) { console.error('Admin notify failed', adminId, e); }
-          }
-          
-          // Respond to user based on detection type
-          if (offTopic.detected) {
-            const kb = new InlineKeyboard()
-              .text(t(user.lang, 'b_ai_support'), 'ai_support')
-              .row()
-              .text(t(user.lang, 'b_back'), 'help');
-            const userAnswer = '🤔 این سوال خارج از حوزه ربات و یادگیری آلمانی به نظر می‌رسد.\n' +
-              'من فقط در مورد: گزارش‌نویسی، کویزها، تم‌ها، واژگان، سطوح، صف، دعوت‌ها، استریک، قوانین، و آموزش آلمانی می‌توانم کمک کنم.\n\n' +
-              'اگر سوالی در این موارد داری، با کمال میل پاسخ می‌دهم! 😊\n\n' +
-              'برای دیدن راه‌های دریافت کمک، به بخش Help برگرد.';
-            await logSupportAnswer(userAnswer);
-            return show(ctx, ai.toTelegramHtml(userAnswer), kb, { parse_mode: 'HTML' });
-          }
-          
-          if (abuse.detected) {
-            const kb = new InlineKeyboard()
-              .text(t(user.lang, 'b_back'), 'help');
-            const userAnswer = '⚠️ پیام شما حاوی محتوایی است که با سیاست‌های استفاده همخوانی ندارد.\n' +
-              'ادمین اطلاع یافت و تصمیم می‌گیرد.\n\n' +
-              'اگر به راهنمایی بیشتری نیاز داری، به بخش Help برگرد.';
-            await logSupportAnswer(userAnswer);
-            return show(ctx, ai.toTelegramHtml(userAnswer), kb, { parse_mode: 'HTML' });
-          }
-        }
-        
-        // Save the normal AI answer to the downloadable audit log and conversation history.
-        await logSupportAnswer(response);
-        await db.addGroqChatMessage(env.DB, user.user_id, 'user', text);
-        await db.addGroqChatMessage(env.DB, user.user_id, 'assistant', response);
-        
-        // Show response with AI support keyboard
-        const kb = new InlineKeyboard()
-          .text(t(user.lang, 'b_clear_chat'), 'ai_support:clear')
-          .row()
-          .text(t(user.lang, 'b_back'), 'help');
-        
-        // Set state to continue chat
-        await db.setState(env.DB, 0, `ai_support_${user.user_id}`, String(seats.nowSec()));
-        
-        return show(ctx, ai.toTelegramHtml(response), kb, { parse_mode: 'HTML', disable_web_page_preview: true });
-      } catch (e) {
-        console.error('AI support chat failed', e);
-        const kb = new InlineKeyboard()
-          .text(t(user.lang, 'b_clear_chat'), 'ai_support:clear')
-          .row()
-          .text(t(user.lang, 'b_back'), 'help');
-        return show(ctx, t(user.lang, 'ai_support_error'), kb);
-      }
-    }
+    if (aiSupportState) return answerSupportQuestion(ctx, user, text, 'ai_support');
 
     const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
     if (since && seats.nowSec() - since < SUPPORT_WINDOW) {
@@ -1213,20 +1225,29 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   }
 
   async function showAnnouncementList(ctx, note = '') {
-    const drafts = await ensureAnnouncementDrafts();
-    // DB returns newest first. Keep this order so a newly written announcement is immediately visible.
-    const kb = new InlineKeyboard().text('✍️ Write a new announcement', 'a:annnew').row();
+    const kb = new InlineKeyboard()
+      .text('✍️ Write a new announcement', 'a:annnew').row()
+      .text('📝 Drafts', 'a:anndrafts').row()
+      .text('⬅️ Admin panel', 'a:menu');
+    return show(ctx, withNote(note, '📣 Announcements\n\nChoose an action:'), kb);
+  }
+
+  async function showAnnouncementDraftList(ctx, note = '') {
+    const allDrafts = await ensureAnnouncementDrafts();
+    // Show only the five most recent entries. Older drafts remain in D1 and are not deleted.
+    const drafts = allDrafts.slice(0, 5);
+    const kb = new InlineKeyboard();
     for (const draft of drafts) {
       const status = draft.status === 'posted' ? '📤' : draft.status === 'posting' ? '⏳' : '📝';
       kb.text(`${status} ${draft.title}`.slice(0, 60), `a:annopen:${draft.id}`).row();
     }
-    kb.text('⬅️ Admin panel', 'a:menu');
-    const text = `📣 Announcement drafts\n\nShowing the 10 latest non-publishing announcements, plus any currently being published. New drafts replace the oldest non-publishing entry when the list is full.\nYou can write your own post, preview it, edit it and publish it as the bot.\n\nDeleting an item here removes it from this bot list only; it never deletes a post already published in the channel.\n\n${note}`;
+    kb.text('⬅️ Announcements', 'a:ann');
+    const text = `📝 Announcement drafts\n\nShowing the 5 most recent drafts. This screen does not delete older saved drafts.\nYou can preview, edit, publish, or remove a draft from the bot list. Removing a draft never deletes a post already published in the channel.\n\n${note}`;
     return show(ctx, text.trim(), kb);
   }
 
   async function showAnnouncementDraft(ctx, draft, note = '') {
-    if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+    if (!draft) return showAnnouncementDraftList(ctx, 'Draft not found.');
     const status = draft.status === 'posted' ? '📤 Published' : draft.status === 'posting' ? '⏳ Publishing' : '📝 Draft';
     const kb = new InlineKeyboard();
     if (draft.status !== 'posting') {
@@ -1238,7 +1259,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     } else {
       kb.text('🗑 Delete from bot', `a:anndelete:${draft.id}`).row();
     }
-    kb.text('⬅️ Announcement list', 'a:ann');
+    kb.text('⬅️ Drafts', 'a:anndrafts');
     const provider = draft.provider ? `\n\n<i>Prepared by: ${escHtml(draft.provider)}</i>` : '';
     const channelText = withVersionFooter(announcementBody(draft), announcementVersion(draft));
     const body = `<b>${escHtml(draft.title)}</b> · <i>${status}</i>\n\n${channelText}${provider}${note ? `\n\n${escHtml(note)}` : ''}`;
@@ -1577,9 +1598,8 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     }
 
     // ---- announcement draft manager ----
-    if (act === 'ann' && !a) {
-      return showAnnouncementList(ctx);
-    }
+    if (act === 'ann' && !a) return showAnnouncementList(ctx);
+    if (act === 'anndrafts') return showAnnouncementDraftList(ctx);
 
     if (act === 'annnew') {
       await db.setState(env.DB, 0, `ann_new_${ctx.from.id}`, String(seats.nowSec()));
@@ -1596,7 +1616,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
     if (act === 'anndelete') {
       const draft = await db.getAnnouncementDraft(env.DB, Number(a));
-      if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+      if (!draft) return showAnnouncementDraftList(ctx, 'Draft not found.');
       if (draft.status === 'posting') return showAnnouncementDraft(ctx, draft, '⚠️ This announcement is currently being published and cannot be deleted yet.');
       const kb = new InlineKeyboard()
         .text('🗑 Delete from bot only', `a:anndelconfirm:${draft.id}`).row()
@@ -1609,10 +1629,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (act === 'anndelconfirm') {
       const draftId = Number(a);
       const draft = await db.getAnnouncementDraft(env.DB, draftId);
-      if (!draft) return showAnnouncementList(ctx, 'This draft is already gone.');
+      if (!draft) return showAnnouncementDraftList(ctx, 'This draft is already gone.');
       if (draft.status === 'posting') return showAnnouncementDraft(ctx, draft, '⚠️ This announcement is currently being published and cannot be deleted yet.');
       const deleted = await db.deleteAnnouncementDraft(env.DB, draftId);
-      return showAnnouncementList(ctx, deleted
+      return showAnnouncementDraftList(ctx, deleted
         ? '🗑 Removed from the bot only. Any existing channel post remains untouched.'
         : '❌ Could not delete this draft. Please refresh and try again.');
     }
@@ -1629,7 +1649,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
     if (act === 'annedit') {
       const draft = await db.getAnnouncementDraft(env.DB, Number(a));
-      if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+      if (!draft) return showAnnouncementDraftList(ctx, 'Draft not found.');
       await db.setState(env.DB, 0, `ann_edit_${ctx.from.id}`, `${draft.id}:${seats.nowSec()}`);
       return show(ctx,
         `✏️ Editing: ${draft.title}\n\nSend the complete replacement message now. You may use Telegram HTML (<b>, <i>, <code>, <a href="https://…">) or Markdown (**bold**, *italic*). It will be converted to Telegram HTML and saved as the new draft.`,
@@ -1639,7 +1659,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (act === 'annpost' || act === 'annnewpost') {
       const draftId = Number(a);
       let draft = await db.getAnnouncementDraft(env.DB, draftId);
-      if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+      if (!draft) return showAnnouncementDraftList(ctx, 'Draft not found.');
       const publicBody = announcementBody(draft);
       if (!publicBody) {
         return showAnnouncementDraft(ctx, draft, '⚠️ This draft contains no user-facing update after admin-only content is removed. Add a public user update before publishing.');
@@ -1682,7 +1702,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
         await db.restoreAnnouncementDraft(env.DB, draftId);
         const kb = new InlineKeyboard()
           .text('📤 Post as a new message', `a:annnewpost:${draftId}`).row()
-          .text('⬅️ Announcement list', 'a:ann');
+          .text('⬅️ Drafts', 'a:anndrafts');
         return show(ctx, `❌ Could not publish/update this announcement:\n${escHtml(e?.description || e?.message || e)}\n\nYour draft has been preserved. You can try posting it as a new message.`,
           kb, { parse_mode: 'HTML' });
       }

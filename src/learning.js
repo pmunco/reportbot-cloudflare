@@ -345,18 +345,16 @@ export function registerLearning(bot, env, helpers) {
     const limit = await db.getSettings(env.DB, draft.chat_id);
     const length = String(draft.revised || '').length;
     const originalLength = String(draft.original || '').length;
-    const translationReady = lang === 'de' || Boolean(String(draft.translation || '').trim());
+    const translationReady = Boolean(String(draft.translation || '').trim());
     const canConfirm = length >= limit && translationReady;
 
     const reportBlock = `<b>${escHtml(t(lang, 'report_revised_title'))}</b>\n${ai.toTelegramHtml(draft.revised)}\n<i>${escHtml(t(lang, 'report_copy_hint'))}</i>`;
     await send(reportBlock, { parse_mode: 'HTML', disable_web_page_preview: true });
 
     const translation = String(draft.translation || '').trim();
-    if (translation && lang !== 'de') {
+    if (translation) {
       const translationText = `<b>${escHtml(t(lang, 'report_translation_title'))}</b>\n\n${ai.toTelegramHtml(translation)}`;
       for (const part of logic.splitMessage(translationText, 3900)) await send(part, { parse_mode: 'HTML' });
-    } else if (lang === 'de') {
-      await send(t(lang, 'report_translation_same'));
     } else {
       await send(t(lang, 'report_translation_unavailable'));
     }
@@ -395,11 +393,11 @@ export function registerLearning(bot, env, helpers) {
     let result;
     let translation = '';
     try {
-      result = await ai.reviseReport(env, { text: sourceText, level: group.level, lang, theme: theme?.theme, instructions });
+      const translationLang = lang === 'de' ? (['fa', 'en'].includes(user.translation_lang) ? user.translation_lang : 'en') : lang;
+      result = await ai.reviseReport(env, { text: sourceText, level: group.level, lang, translationLang, theme: theme?.theme, instructions });
       translation = result.translation || '';
-      if (lang === 'de') translation = result.text;
-      else if (!translation) {
-        try { translation = await ai.translateMessage(env, result.text, lang); }
+      if (!translation) {
+        try { translation = await ai.translateMessage(env, result.text, translationLang); }
         catch (e) { console.error('report translation failed', e?.message || e); }
       }
     } finally {
@@ -418,7 +416,8 @@ export function registerLearning(bot, env, helpers) {
       const question = preserveOriginal
         ? `Current report being revised:\n${sourceText}\n\nUser's revision instructions:\n${instructions}`
         : sourceText;
-      const answer = `Revised German report:\n${result.text}\n\nTranslation (${lang}):\n${translation || '[not available]'}\n\nAI feedback:\n${result.feedback || ''}`;
+      const translationLang = lang === 'de' ? (['fa', 'en'].includes(user.translation_lang) ? user.translation_lang : 'en') : lang;
+      const answer = `Revised German report:\n${result.text}\n\nTranslation (${translationLang}):\n${translation || '[not available]'}\n\nAI feedback:\n${result.feedback || ''}`;
       await db.addAiSupportLog(env.DB, {
         user_id: user.user_id, username: user.username, first_name: user.first_name,
         lang, question, answer, provider: result.provider || null,
@@ -625,13 +624,14 @@ export function registerLearning(bot, env, helpers) {
     if (!draft) return show(ctx, t(lang, 'report_expired'), helpers.backKb(lang));
     const loading = await ctx.reply(t(lang, 'report_translation_working'));
     try {
-      draft.translation = await ai.translateMessage(env, draft.revised, lang);
+      const translationLang = lang === 'de' ? (['fa', 'en'].includes(user.translation_lang) ? user.translation_lang : 'en') : lang;
+      draft.translation = await ai.translateMessage(env, draft.revised, translationLang);
       draft.updated_at = nowSec();
       await db.saveDraft(env.DB, draft);
       try {
         await db.addAiSupportLog(env.DB, {
           user_id: user.user_id, username: user.username, first_name: user.first_name, lang,
-          question: `Translate the revised German report into ${lang}:\n${draft.revised}`,
+          question: `Translate the revised German report into ${translationLang}:\n${draft.revised}`,
           answer: draft.translation, provider: 'AI report translation',
           feature: 'report_translation', created_at: nowSec(),
         });
@@ -744,7 +744,7 @@ export function registerLearning(bot, env, helpers) {
     if (draft.date !== logic.todayTehran()) { await db.deleteDraft(env.DB, userId); return transientError(ctx, lang, 'report_expired'); }
     const limit = await db.getSettings(env.DB, draft.chat_id);
     if (draft.revised.length < limit) return transientError(ctx, lang, 'report_short', { limit, length: draft.revised.length, missing: limit - draft.revised.length });
-    if (lang !== 'de' && !String(draft.translation || '').trim()) return transientError(ctx, lang, 'report_translation_required');
+    if (!String(draft.translation || '').trim()) return transientError(ctx, lang, 'report_translation_required');
     const hash = logic.textHash(draft.revised);
     const since = DateTime.now().setZone(logic.TEHRAN).minus({ days: 30 }).toISODate();
     if (await db.isCopy(env.DB, draft.chat_id, hash, since, userId, draft.date)) return transientError(ctx, lang, 'report_copy');
@@ -806,6 +806,9 @@ export function registerLearning(bot, env, helpers) {
       });
     } catch (logError) { console.error('dictionary conversation log failed', logError?.message || logError); }
     const id = await db.addDictionarySuggestion(env.DB, ctx.from.id, translation, nowSec());
+    await db.logAnalyticsEvent(env.DB, 'dictionary_suggestion_submitted', {
+      userId: ctx.from.id, chatId: ctx.chat?.id, properties: { suggestion_id: id, word: translation.word },
+    }).catch(e => console.warn('dictionary analytics log failed', e?.message || e));
     const kb = new InlineKeyboard().text('✅ Approve', `a:dy:${id}`).text('❌ Reject', `a:dx:${id}`);
     const suggesterName = user?.first_name || user?.username || ctx.from.first_name || ctx.from.username || `User ${ctx.from.id}`;
     const adminText = `<b>📚 Dictionary suggestion #${id}</b>\n` +
@@ -850,6 +853,10 @@ export function registerLearning(bot, env, helpers) {
     const user = await db.upsertUser(env.DB, ctx.from.id, ctx.from.username || null, ctx.from.first_name || null)
       .then(() => db.getUser(env.DB, ctx.from.id));
     const lang = normalizeTranslationLanguage(user?.lang, ctx.from.language_code);
+    const targetLang = user?.lang === 'de'
+      ? (['fa', 'en'].includes(user.translation_lang) ? user.translation_lang : null)
+      : normalizeTranslationLanguage(user?.lang, ctx.from.language_code);
+    if (!targetLang) return ctx.reply(t('de', 'translation_language_required'));
     const source = extractTranslationSource(ctx.message, ctx.match);
     if (!source.text) return ctx.reply(t(lang, 'translate_usage'));
     if (source.text.length > 3000) return ctx.reply(t(lang, 'translate_too_long'));
@@ -868,8 +875,7 @@ export function registerLearning(bot, env, helpers) {
       return;
     }
 
-    const targetLang = lang;
-    const langLabel = targetLang === 'fa' ? 'فارسی' : targetLang === 'de' ? 'Deutsch' : 'English';
+    const langLabel = targetLang === 'fa' ? 'فارسی' : 'English';
     const tehranNow = DateTime.now().setZone(logic.TEHRAN);
     const tehranDayStart = tehranNow.startOf('day').toMillis();
     const tehranHourStart = tehranNow.startOf('hour').toMillis();
@@ -909,7 +915,7 @@ export function registerLearning(bot, env, helpers) {
         });
       } catch (logError) { console.error('group translation log failed', logError?.message || logError); }
 
-      const title = lang === 'fa' ? '🌐 ترجمه به فارسی' : lang === 'de' ? '🌐 Übersetzung auf Deutsch' : '🌐 Translation to English';
+      const title = targetLang === 'fa' ? (lang === 'de' ? '🌐 Übersetzung auf Persisch' : '🌐 ترجمه به فارسی') : (lang === 'de' ? '🌐 Übersetzung auf Englisch' : '🌐 Translation to English');
       const output = `<b>${title}</b>\n\n${ai.toTelegramHtml(String(translation).slice(0, 3600))}`;
       const extra = { parse_mode: 'HTML', disable_web_page_preview: true };
       if (source.text.length <= 120) {

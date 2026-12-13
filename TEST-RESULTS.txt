@@ -1,58 +1,34 @@
-Strenger Lehrer v2.7.2 — Test Results
+Strenger Lehrer v2.8.0 — Test Results
 
 Runtime: Node.js v22.16.0
-Regression tests: 83 passed, 0 failed
+Regression tests: 93 passed, 0 failed
 JavaScript syntax checks: 16 passed, 0 failed
-Module import smoke test: 9 modules passed
+Module import smoke test: 14 modules passed
 
-The regression suite uses a local SQLite/D1-compatible adapter and mocked AI/Telegram responses. The grammy and luxon packages were represented by temporary test-only stubs in this verification environment because `npm ci` did not complete before the environment timeout. Those stubs are not included in the release ZIP. A clean `npm ci` with network access is still required on the deployment machine before deployment.
+The regression suite uses a local SQLite/D1-compatible adapter and mocked Telegram/AI responses. The grammy and luxon packages were represented by temporary test-only stubs in this verification environment because a clean npm ci attempt timed out. The stubs are excluded from the release ZIP. A clean npm ci and npm test with the real dependencies are required on the deployment machine before deployment.
 
-New v2.7.2 coverage:
-- Private-user broadcasts stop at the first Telegram 429 and resume at the same recipient without resending successful later recipients.
-- Group broadcasts stop at the first Telegram 429 and resume at the same group without resending successful later groups.
-- Concurrent group-translation quota reservations are atomic: 20 simultaneous requests for one user produce exactly 10 accepted reservations under the 10/minute limit.
-- Active v2.7 user/group JSON counters migrate into the new event table once, retain current quota usage and do not duplicate on subsequent schema initialization.
-- Translation quota events are present in generated SQL backups and restore statements.
-- Group-hour and user-day translation limits are independently enforced.
-- An announcement marked `posting` survives retention even when more than ten newer drafts are created; the in-flight announcement remains visible in the manager.
-- First-time group translation shows the localized privacy notice before calling the AI provider; repeating `/translate` proceeds and logs the interaction.
-- Deployment notices, release drafts, and announcement footers use semantic version 2.7.2.
+New v2.8.0 coverage:
+- Reproduced the announcement-channel incident: a channel had been populated with subscriber rows by the old unguarded chat_member handler and was eligible for the generic daily-report loop.
+- Channel membership updates are ignored; scheduled daily reports use only registered level groups and verify Telegram chat type before sending. Legacy announcement-channel membership rows and the stale bot-generated daily-status post are removed; failed message deletion remains queued for retry.
+- Exclusive-group daily reports continue to publish in the exclusive group, with the grid built from that group's own member/report history. The regression test includes a five-day report streak and verifies it is preserved.
+- Manual per-group /kick bans are persisted in D1, active invite links are revoked, queue entries are removed, rejoin attempts are blocked, and /unban clears the ban without automatically issuing a new link.
+- Queue lookup skips members banned from the destination group. A group with no eligible queued members no longer blocks the next group at the same level.
+- German UI onboarding requires a separate Persian/English translation preference. The choice persists across UI-language changes; report revision and group /translate use the stored preference while bot explanations remain in German.
+- FAQ includes ten localized beginner questions, an AI Support button first, and an Ask your question button. Selecting a question sends it through AI Support. The exact question and displayed answer are stored in ai_support_logs; the bot withholds the answer and alerts admins if the audit write fails.
+- AI chat audit logs, dictionary suggestions, group bans and analytics survive repeated additive schema initialization and are included in database backups.
+- Announcements navigation has exactly three actions; the drafts view shows five latest items without deleting older saved drafts.
+- Rules were clarified and Help guide was renamed Command guide. Regular users do not see admin-only commands in the command guide.
 
-Previously verified v2.7 coverage retained:
-- Admins can create custom announcement drafts from the Announcements manager, review them, edit them and publish them as the bot.
-- Draft deletion removes only the announcement_drafts row; it does not call Telegram delete/edit APIs for an already-published channel message.
-- Drafts currently being published cannot be deleted.
-- The newest ten non-publishing drafts remain visible; newly created drafts replace the oldest non-publishing draft when the list is full.
-- Manual announcements are sanitized into Telegram HTML and preserve the admin-authored text instead of applying the AI-generated public-content filter.
-- Group `/translate` accepts a reply to a text/caption message or a word/phrase after the command.
-- Group translations use the user's selected language, with a Telegram language fallback.
-- Short terms (120 characters or fewer) show a one-tap `/dictionary` button; the callback is scoped to the requester and source message.
-- Dictionary button submissions use the existing admin-approval workflow; the button is removed after successful submission.
-- Group translation question/answer interactions, including cached answers, are included in the downloadable chatbot logs.
-- Historical deployment drafts preserve their original version footer when previewed under a newer app version.
+Previously verified v2.7.2 coverage retained:
+- Private-user and group broadcasts stop at the first Telegram 429 and resume at the same recipient/group without resending successful later recipients.
+- Concurrent group-translation quota reservations are atomic under the existing 10/minute, 50/hour and 200/day limits.
+- Existing v2.7 JSON translation counters migrate once; translation usage events are included in backups and pruned after 24 hours.
+- Announcement drafts currently marked posting are protected from retention cleanup.
+- First-use group translation displays the localized privacy notice before source text is processed or logged.
 
-Previously verified v2.6 coverage retained:
-- Worker version deployment notices and admin review reminders for release drafts.
-- Channel announcement version footers and public-only release-note generation.
-- Additive D1 migrations and downloadable AI conversation logs.
-- Admin panel, Settings, Help, Telegram HTML formatting, public-context filtering and invite cleanup.
-- Persian historical announcement drafts, latest-ten retention and existing announcement editing/publishing.
+Database changes are additive: users.translation_lang, group_bans and analytics_events, plus their indexes. The existing Cloudflare D1 binding/database ID is unchanged. No DROP TABLE, remote database reset, provider migration or production deployment was performed.
 
-Previously verified v2.5.1 coverage retained:
-- Dictionary checklist buttons, Select all/Deselect all, custom phrases and strict five-item report-word limit.
-- Temporary message cleanup, command deletion, reminder cleanup and deployment notice cleanup.
-- Pinned daily-status notification cleanup while preserving the actual pinned status.
-- Original report, revised report and translation preservation.
-- Backup rotation, broadcast cleanup, group broadcast and everyone broadcast exclusion.
-- AI provider failover, diagnostics, report revision and translation.
-- Group/member queue visibility and Settings navigation.
-- Main menu, bilingual channel onboarding and today's theme in report start.
-- Clickable report attribution, daily pinned status refresh, excuses and invalidation.
-- Grouped dictionary submissions, admin review, vocabulary quizzes and AI Support Q&A logging/export.
-
-Not verified:
-- A clean full dependency installation (`npm ci`) in this environment; the install attempt timed out.
-- Live Cloudflare deployment or remote D1 operation.
-- Actual Telegram bot permissions and client-specific button rendering.
-- Live AI credentials, provider availability, and real Telegram channel/document delivery.
-- End-to-end behavior against the production Telegram bot; verify `/translate`, its first-use privacy notice, `/dictionary`, and broadcast delivery in a test group after deployment.
+Verification limitations:
+- npm ci --ignore-scripts --no-audit --no-fund timed out in this environment. Temporary test-only grammy/luxon stubs were restored after the attempt and are excluded from the release ZIP. Run npm ci and npm test with Node.js 22.13 or newer on the deployment machine.
+- Tests use a local SQLite/D1-compatible adapter and mocked AI/Telegram APIs. They do not prove live Cloudflare D1 quotas, Telegram permissions, real AI provider credentials or production channel delivery.
+- No production D1 data was accessed or changed; no deployment was run.

@@ -1,4 +1,4 @@
-# Strenger Lehrer v2.7.2 — reliability fixes for broadcasts, translation and announcements
+# Strenger Lehrer v2.8.0 — group isolation, AI FAQ, persistence and moderation
 
 ## v2.7.2 changes
 
@@ -25,7 +25,7 @@ The upgrade is additive: it creates `translation_usage_events` and its indexes. 
 3. Existing Cloudflare secrets are not bundled. If they are already set on this Worker, keep them. If required, set `BOT_TOKEN`, `ADMIN_ID`, and `WEBHOOK_SECRET` using `npx wrangler secret put NAME`. Keep the Telegram webhook's secret token consistent with the Worker. Cloudflare Workers AI is now bound in `wrangler.toml`; a separate AI key is not needed for this provider, but inference depends on your Cloudflare account's access and limits.
 4. Optionally add an external provider, e.g. `npx wrangler secret put GROQ_API_KEY`. Other existing provider keys are supported: `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DAHL_API_KEY`, `TOKENROUTER_API_KEY`, `TOKENHARBOR_API_KEY`. Model overrides are `ANTHROPIC_MODEL`, `NVIDIA_MODEL`, `GEMINI_MODEL`, etc.; the native override is `CLOUDFLARE_MODEL`. These overrides take precedence over the new defaults. Known retired v2 overrides for NVIDIA and OpenRouter are automatically migrated in this version. Other overrides remain respected. In Cloudflare Workers → Settings → Variables and Secrets, use `NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, `OPENROUTER_MODEL=openrouter/free`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and `CLOUDFLARE_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast` if you want to set them explicitly.
 5. Send `/aitest` to the bot in private from an authorized admin account, or select **Admin panel → AI connection test**. This sends a harmless JSON prompt to each configured provider. Verified providers are listed first with ✅; all failed and unconfigured providers appear at the bottom with ❌. Check both JSON and text workflows manually after deployment.
-6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.7.2` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
+6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.8.0` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
 7. If old `AI_PROVIDER_ORDER` or `AI_FAQ_PROVIDER_ORDER` variables are set, those explicit lists still take precedence over the new defaults. The default report/translation order now starts with the verified Groq connection, then Cloudflare, followed by the optional providers. If you have an explicit old order configured, update it to `groq,cloudflare,anthropic,nvidia,gemini,openrouter` or remove the override. Only list providers you trust to process learner data. Unconfigured providers are skipped.
 
 ## Fixed
@@ -205,3 +205,26 @@ Official references: https://developers.cloudflare.com/workers-ai/configuration/
 - Added a one-tap `📚 /dictionary` inline button for terms up to 120 characters. It submits a full dictionary suggestion through the existing admin-approval flow and removes the button after successful submission.
 - Added group translation question/answer records to the existing downloadable chatbot log, including cached translations.
 - Historical deployment drafts preserve their original version footer when previewed or republished under a newer app version.
+
+
+## v2.8.0 changes
+
+- Prevent Telegram channel membership updates from entering the learning-group roster. Scheduled daily reports now iterate only `level_groups` and verify `getChat().type` is `group` or `supergroup` before posting. Legacy announcement-channel group/member rows and the stale bot-generated status message are removed; historical report/excuse data is preserved. Exclusive-group reports remain scoped to their own roster and history.
+- FAQ contains ten localized beginner questions answered by AI Support, with AI Support first and Ask your question last. Both FAQ and free-form AI exchanges store the exact user question and displayed answer in `ai_support_logs`. If that durable audit write fails, the answer is withheld and admins are notified.
+- Added mandatory Persian/English translation preference for German UI users. The separate preference is stored in D1, survives UI-language changes and is used for report and group translation.
+- Added permanent per-group `/kick` and `/unban` moderation with active-invite revocation, queue removal, join protection and backup coverage. Queue filling continues to the next same-level group if all queued users are banned from the current destination.
+- Announcement navigation has three actions; the drafts view shows five latest drafts without deleting older saved drafts.
+- Added durable `analytics_events`; included it and `group_bans` in SQL backups. Dictionary suggestions and AI audit logs remain in their existing persistent D1 tables.
+- Clarified rules, renamed Help guide to Command guide, and hide admin commands from ordinary users.
+
+## v2.8.0 verification
+
+- Regression tests: 93/93 passed using the local SQLite/D1-compatible test adapter and mocked Telegram/AI APIs.
+- JavaScript syntax checks: 16/16 passed.
+- Module import smoke test: 14/14 passed with temporary test-only `grammy`/`luxon` stubs.
+- A clean `npm ci` attempt timed out in this environment; the temporary stubs were restored and are excluded from the release ZIP. Run `npm ci` and `npm test` with Node.js 22.13 or newer on the deployment machine before deploying.
+- Live Cloudflare deployment, production D1 usage, real Telegram permissions, and live AI credentials were not tested.
+
+The regression suite covers the channel-report incident and stale-post cleanup/retry, exclusive-group streak preservation, manual per-group bans, German translation preference, FAQ Q&A persistence, five-draft navigation, and additive schema/backups.
+
+Before production deploy: verify Cloudflare D1 binding points to the existing production database, take a fresh SQL backup, confirm the bot is admin in every registered study group with required permissions, and verify `ANNOUNCE_CHANNEL_ID` (or the configured announcements channel username). No external database migration is performed by this release.

@@ -18,6 +18,15 @@ export async function getGroups(db) {
   return result.results || [];
 }
 
+/** Remove a chat that Telegram confirms is not a group/supergroup. Historical reports are retained. */
+export async function removeGroupRegistration(db, chatId) {
+  await db.batch([
+    db.prepare('DELETE FROM level_groups WHERE chat_id = ?').bind(chatId),
+    db.prepare('DELETE FROM members WHERE chat_id = ?').bind(chatId),
+    db.prepare('DELETE FROM groups WHERE chat_id = ?').bind(chatId),
+  ]);
+}
+
 export async function addMember(db, chatId, userId, username, joinedAt, firstName = null) {
   await db.prepare(
     `INSERT INTO members (chat_id, user_id, username, joined_at, first_name) VALUES (?, ?, ?, ?, ?)
@@ -191,7 +200,15 @@ export async function getLang(db, id) {
   return u?.lang || 'en';
 }
 
-const USER_COLS = new Set(['lang', 'rules_ok', 'level', 'last_level_change', 'reminders']);
+/** German UI users choose Persian or English separately; other UI languages translate into themselves. */
+export async function getTranslationLang(db, id) {
+  const user = await getUser(db, id);
+  if (!user) return 'en';
+  if (user.lang === 'de') return ['fa', 'en'].includes(user.translation_lang) ? user.translation_lang : null;
+  return user.lang === 'fa' ? 'fa' : 'en';
+}
+
+const USER_COLS = new Set(['lang', 'translation_lang', 'rules_ok', 'level', 'last_level_change', 'reminders']);
 export async function updateUser(db, id, fields) {
   const keys = Object.keys(fields).filter((k) => USER_COLS.has(k));
   if (!keys.length) return;
@@ -235,6 +252,17 @@ export async function getAllLevelGroups(db) {
   return r.results || [];
 }
 
+/** Only explicitly registered learning groups are valid daily-report destinations. */
+export async function getDailyReportGroups(db) {
+  const r = await db.prepare(
+    `SELECT lg.*, g.title FROM level_groups lg
+     LEFT JOIN groups g ON g.chat_id = lg.chat_id
+     WHERE lg.level IN ('A2', 'B1', 'B2C1', 'EXCL')
+     ORDER BY lg.level, lg.created_at`
+  ).all();
+  return r.results || [];
+}
+
 export async function removeLevelGroup(db, chatId) {
   await db.prepare('DELETE FROM level_groups WHERE chat_id = ?').bind(chatId).run();
 }
@@ -270,6 +298,18 @@ export async function peekQueue(db, level) {
   return await db.prepare('SELECT * FROM queue WHERE level = ? ORDER BY rowid LIMIT 1').bind(level).first();
 }
 
+export async function peekQueueForGroup(db, level, chatId) {
+  return db.prepare(
+    `SELECT q.* FROM queue q
+     WHERE q.level = ?
+       AND NOT EXISTS (
+         SELECT 1 FROM group_bans b
+         WHERE b.chat_id = ? AND b.user_id = q.user_id AND b.is_active = 1
+       )
+     ORDER BY q.rowid LIMIT 1`
+  ).bind(level, chatId).first();
+}
+
 export async function removeFromQueue(db, userId) {
   await db.prepare('DELETE FROM queue WHERE user_id = ?').bind(userId).run();
 }
@@ -295,6 +335,43 @@ export async function getActiveInvitesForUser(db, userId) {
     'SELECT * FROM invites WHERE user_id = ? AND status = \'active\''
   ).bind(userId).all();
   return r.results || [];
+}
+
+export async function getActiveInvitesForUserInChat(db, userId, chatId) {
+  const r = await db.prepare(
+    "SELECT * FROM invites WHERE user_id = ? AND chat_id = ? AND status = 'active'"
+  ).bind(userId, chatId).all();
+  return r.results || [];
+}
+
+// Manual group bans are durable and distinct from automatic temporary kicks.
+export async function banGroupMember(db, chatId, userId, adminId, reason = 'manual') {
+  await db.prepare(
+    `INSERT INTO group_bans (chat_id, user_id, banned_by, reason, created_at, is_active, unbanned_by, unbanned_at)
+     VALUES (?, ?, ?, ?, ?, 1, NULL, NULL)
+     ON CONFLICT(chat_id, user_id) DO UPDATE SET
+       banned_by = excluded.banned_by, reason = excluded.reason, created_at = excluded.created_at,
+       is_active = 1, unbanned_by = NULL, unbanned_at = NULL`
+  ).bind(chatId, userId, adminId, String(reason || 'manual').slice(0, 300), Math.floor(Date.now() / 1000)).run();
+}
+
+export async function unbanGroupMember(db, chatId, userId, adminId) {
+  const r = await db.prepare(
+    `UPDATE group_bans SET is_active = 0, unbanned_by = ?, unbanned_at = ?
+     WHERE chat_id = ? AND user_id = ? AND is_active = 1`
+  ).bind(adminId, Math.floor(Date.now() / 1000), chatId, userId).run();
+  return Number(r?.meta?.changes || 0) > 0;
+}
+
+export async function isGroupMemberBanned(db, chatId, userId) {
+  const row = await db.prepare(
+    'SELECT 1 AS banned FROM group_bans WHERE chat_id = ? AND user_id = ? AND is_active = 1'
+  ).bind(chatId, userId).first();
+  return Boolean(row);
+}
+
+export async function getGroupBan(db, chatId, userId) {
+  return db.prepare('SELECT * FROM group_bans WHERE chat_id = ? AND user_id = ?').bind(chatId, userId).first();
 }
 
 export async function countActiveInvites(db, chatId) {
@@ -331,6 +408,23 @@ export async function setState(db, chatId, key, value) {
 export async function logEvent(db, type, chatId, userId) {
   await db.prepare('INSERT INTO events (ts, type, chat_id, user_id) VALUES (?, ?, ?, ?)')
     .bind(Math.floor(Date.now() / 1000), type, chatId ?? null, userId ?? null).run();
+}
+
+/** Durable product analytics. Unlike the short-lived operational events table, this is never auto-pruned. */
+export async function logAnalyticsEvent(db, eventName, details = {}) {
+  const r = await db.prepare(
+    'INSERT INTO analytics_events (event_name, user_id, chat_id, properties, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).bind(String(eventName || 'unknown').slice(0, 100), details.userId ?? null, details.chatId ?? null,
+    JSON.stringify(details.properties || {}), Number(details.createdAt) || Math.floor(Date.now() / 1000)).run();
+  return r.meta.last_row_id;
+}
+
+export async function getAnalyticsEvents(db, limit = 1000, beforeId = null) {
+  const safeLimit = Math.max(1, Math.min(10000, Number(limit) || 1000));
+  const r = beforeId == null
+    ? await db.prepare('SELECT * FROM analytics_events ORDER BY id DESC LIMIT ?').bind(safeLimit).all()
+    : await db.prepare('SELECT * FROM analytics_events WHERE id < ? ORDER BY id DESC LIMIT ?').bind(Number(beforeId), safeLimit).all();
+  return r.results || [];
 }
 
 export async function countEventsSince(db, ts) {

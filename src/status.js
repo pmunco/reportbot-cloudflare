@@ -88,3 +88,101 @@ export async function refreshDailyStatus(bot, database, chatId, options = {}) {
   await removeOld();
   return sendNew();
 }
+
+
+/** Delete only bot-owned daily-status messages left in a chat that is not a group. */
+async function clearInvalidChatStatus(bot, database, chatId) {
+  const [idsRaw, legacyRaw] = await Promise.all([
+    db.getState(database, chatId, 'daily_status_ids'),
+    db.getState(database, chatId, 'last_status'),
+  ]);
+  let ids = [];
+  try { ids = JSON.parse(idsRaw || '[]').map(Number).filter(Number.isSafeInteger); } catch {}
+  const legacyIds = String(legacyRaw || '').split(',').map(Number).filter(Number.isSafeInteger);
+  const allIds = [...new Set([...ids, ...legacyIds])];
+  if (ids.length) await bot.api.unpinChatMessage(chatId, ids[0]).catch(() => {});
+  const results = await Promise.all(allIds.map(async messageId => {
+    try { await bot.api.deleteMessage(chatId, messageId); return { messageId, deleted: true }; }
+    catch (error) {
+      console.warn(`Could not remove stale daily status ${messageId} from invalid chat ${chatId}:`, error?.description || error);
+      return { messageId, deleted: false };
+    }
+  }));
+  const remaining = results.filter(result => !result.deleted).map(result => result.messageId);
+  if (remaining.length) {
+    // Keep failed IDs so the announcement-channel cleanup can retry next day.
+    await db.setState(database, chatId, 'daily_status_ids', JSON.stringify(remaining));
+    await db.setState(database, chatId, 'last_status', remaining.join(','));
+  } else {
+    await Promise.all([
+      db.delState(database, chatId, 'daily_status_ids'),
+      db.delState(database, chatId, 'daily_status_date'),
+      db.delState(database, chatId, 'last_status'),
+    ]);
+  }
+}
+
+/**
+ * Publish the midnight grid only to registered study groups.
+ * Telegram's chat type is checked before any outbound report is sent so a channel
+ * accidentally present in old membership data can never receive a report.
+ */
+export async function postDailyReports(bot, database, announcementChatRef = null) {
+  let announcementChat = null;
+  if (announcementChatRef !== null && announcementChatRef !== undefined && String(announcementChatRef).trim()) {
+    try {
+      announcementChat = await bot.api.getChat(announcementChatRef);
+    } catch (e) {
+      const numeric = Number(announcementChatRef);
+      if (Number.isSafeInteger(numeric) && numeric !== 0) announcementChat = { id: numeric };
+      else console.warn('Could not resolve announcements channel while preparing daily reports:', e?.description || e?.message || e);
+    }
+  }
+
+  const announcementId = Number(announcementChat?.id || 0);
+  const announcementIsChannel = announcementChat?.type === 'channel';
+  if (announcementId && announcementIsChannel) {
+    // Remove the stale bot-generated channel grid as well as the subscriber rows
+    // collected by the old chat_member handler. Historical reports/excuses remain.
+    await clearInvalidChatStatus(bot, database, announcementId);
+    await db.removeGroupRegistration(database, announcementId);
+  }
+
+  const sent = [];
+  for (const group of await db.getDailyReportGroups(database)) {
+    const chatId = Number(group.chat_id);
+    if (!Number.isSafeInteger(chatId) || (announcementId && chatId === announcementId)) {
+      if (Number.isSafeInteger(chatId) && chatId === announcementId && announcementIsChannel) {
+        await db.removeGroupRegistration(database, chatId);
+      }
+      continue;
+    }
+
+    let chat;
+    try {
+      chat = await bot.api.getChat(chatId);
+    } catch (e) {
+      console.warn(`Skipping daily status for unverified chat ${chatId}:`, e?.description || e?.message || e);
+      continue;
+    }
+
+    if (!['group', 'supergroup'].includes(chat?.type)) {
+      console.warn(`Skipping daily status for non-group chat ${chatId} (${chat?.type || 'unknown'}).`);
+      await clearInvalidChatStatus(bot, database, chatId);
+      await db.removeGroupRegistration(database, chatId);
+      continue;
+    }
+
+    try {
+      await refreshDailyStatus(bot, database, chatId, { forceNew: true });
+      sent.push(chatId);
+      await db.logAnalyticsEvent(database, 'daily_status_published', {
+        chatId,
+        properties: { level: group.level || null, report_date: logic.todayTehran() },
+      }).catch(e => console.warn('daily status analytics log failed', e?.message || e));
+    } catch (e) {
+      console.error(`Daily status failed for chat ${chatId}:`, e);
+    }
+  }
+  return sent;
+}

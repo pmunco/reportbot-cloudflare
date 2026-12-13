@@ -1,11 +1,11 @@
-# Strenger Lehrer v2.7.2 — deployment quick start
+# Strenger Lehrer v2.8.0 — deployment quick start
 
 See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. **Windows one-click deployment:** double-click `deploy.cmd` in this folder; it installs dependencies, runs tests, checks Cloudflare authentication and deploys. Manual alternative: run `npm ci`, `npm test`, then `npx wrangler deploy`. Send `/aitest` to your bot in a private admin chat after deployment. The first scheduled minute after deployment creates a version-stamped Persian release draft and privately reminds each configured admin to review and publish it; the same scheduler queues the localized `/start` notice for users. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
 
 # ReportBot
 
 A Telegram bot for German-learning groups, running on **Cloudflare Workers** with a **D1** database.
-Members write daily reports in **private chat with AI assistance** — the bot revises drafts into natural German, shows a copyable revision plus a translation in the member’s selected language, gates publishing with vocabulary quizzes, and posts the attributed report to the assigned level group. The bot also manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
+Members write daily reports in **private chat with AI assistance** — the bot revises drafts into natural German, shows a copyable revision plus a translation in the member’s selected translation language (German UI users choose Persian or English), gates publishing with vocabulary quizzes, and posts the attributed report to the assigned level group. The bot also manages **level groups** (A2, B1, B2/C1) with seat limits, a waiting queue and personal one-hour invite links.
 
 > Built with [grammY](https://grammy.dev), [Luxon](https://moment.github.io/luxon/) and Cloudflare D1. No server needed.
 
@@ -375,7 +375,7 @@ npx wrangler deploy
 | `reports.message_id` | Group message ID for rollback on DB failure (v2) |
 | `settings` | Per-group minimum report length |
 | `level_groups` | Level groups (`EXCL` = exclusive) |
-| `users` | Language, rules accepted, level, last level change, reminders |
+| `users` | UI language, optional translation language, rules accepted, level, last level change, reminders |
 | `queue` | Waiting list per level |
 | `invites` | Personal links and their status |
 | `bot_state` | Small values (last warning message, missed-day limit, cooldowns, support/reply sessions, quiz_daily_limit) |
@@ -384,10 +384,12 @@ npx wrangler deploy
 | `group_broadcasts` | Group broadcast jobs with selected chat IDs and delivery cursor (v2.3) |
 | `deployment_notices` | One localized `/start` update notice per Worker version (v2.3) |
 | `announcement_drafts` | Latest 10 editable channel announcement drafts and published posts (v2.3) |
-| `events` | Joins, leaves, kicks, links (for the admin summary) |
+| `events` | Short-lived operational joins, leaves, kicks and links (for the admin summary) |
+| `group_bans` | Per-group permanent admin bans and unban audit history |
+| `analytics_events` | Durable, structured product events for future analytics; not auto-pruned |
 | `report_drafts` | AI report drafts, translation, explanations and vocabulary preview (v2.4) |
 | `report_word_batches` | One grouped user-selected word submission per report, awaiting admin review (v2.4) |
-| `ai_support_logs` | Downloadable AI interactions (AI Support, report revision/translation, dictionary and group translation) with feature and user/provider metadata (v2.6) |
+| `ai_support_logs` | Durable Q&A audit trail for AI Support, FAQ answers, report revisions/translations, dictionary and group translation (v2.6/v2.8) |
 | `translation_usage_events` | Atomic group-translation quota reservations, pruned after 24 hours (v2.7.2) |
 | `dictionary_suggestions` | User-suggested words with fa/en/de meanings + distractors (v2) |
 | `quiz_questions` | 4-option vocabulary quizzes before report publishing (v2) |
@@ -594,3 +596,29 @@ npx wrangler deploy
 - Announcement retention keeps all rows currently marked `posting`, plus the ten newest non-posting drafts. In-flight posts remain visible in the manager and cannot be pruned while Telegram publication is running.
 - Before a user's first group translation, the bot explains that submitted/replied text and translations may be processed by the configured AI provider and stored with the user's Telegram identity for admin review. The user must repeat `/translate` to proceed; the notice is shown once per user.
 - The README now documents the actual default AI provider order and the Node.js version required by the built-in SQLite test runner.
+
+
+## v2.8.0 — Group isolation, AI FAQ, persistent logs and moderation
+
+- Fixed the announcement-channel report incident. The old `chat_member` handler recorded channel subscribers as group members; the midnight job then iterated all generic chats and published a channel status grid with no matching group reports. Channel updates are now ignored, scheduled reports use only registered level groups, and Telegram's `getChat` type is checked before sending. Legacy announcement-channel membership/group rows and the stale bot-generated status post are cleaned up while historical report rows are retained. Exclusive-group reports continue to use that group's own member/report history.
+- Rebuilt FAQ as an AI-powered beginner FAQ: AI Support is the first action, followed by ten common questions, then **Ask your question**. Selecting a question sends it through AI Support. The exact question and answer are saved in `ai_support_logs`; if the audit write fails, the answer is withheld rather than silently delivered without a log.
+- German UI users must select Persian or English as their translation language. The choice is stored separately in `users.translation_lang`, survives later UI-language changes, and is used for report translations and group `/translate`; AI explanations remain in the selected UI language.
+- Added admin-only `/kick` and `/unban` commands. Manual bans are permanent per group, active invites are revoked, queue entries are removed, and the bot refuses to reissue an invite or accept a rejoin until the ban is lifted. Existing automatic missed-day kicks remain temporary.
+- Announcements now has three entry actions (write, drafts, admin panel). The drafts screen shows the five newest items; the existing saved-draft retention is unchanged so hiding older drafts does not delete them.
+- Added durable `analytics_events` and `group_bans` tables. AI Q&A logs, dictionary suggestions, group bans and analytics are included in database backups. Schema changes are additive; Worker deployments do not delete D1 data.
+- Updated rules and renamed Help guide to Command guide. Regular users no longer see admin-only commands in the command guide.
+
+### Database persistence notes
+
+Cloudflare D1 remains the configured database. The Worker deployment updates code; it does not recreate or clear the D1 database. `ensureSchema()` applies additive `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ADD COLUMN` migrations. AI Q&A is stored in `ai_support_logs`; dictionary submissions are stored in `dictionary_suggestions`; durable future analytics are stored in `analytics_events`. Create and download a fresh `/backup` SQL export before each deployment and keep periodic exports somewhere outside Telegram. Workers Free currently includes 7 days of D1 Time Travel (point-in-time recovery), but that is not a substitute for long-term exported backups. Do not run a remote database delete/reset when deploying an update.
+
+
+### Free-tier capacity and alternatives (checked December 2026)
+
+- **Current choice: Cloudflare D1.** On Workers Free, D1 currently allows up to 500 MB per database, 5 GB total account storage, 5 million rows read/day, 100,000 rows written/day, and 50 D1 queries per Worker invocation. D1 is the best fit for this Worker because the project already uses the native D1 binding and additive SQL migrations. If a daily query quota is exceeded, queries fail until the UTC reset; stored data is not deleted. Workers Free also currently includes 7 days of D1 Time Travel for point-in-time recovery. Monitor the database's Row Metrics and storage in the [Cloudflare dashboard](https://dash.cloudflare.com/).
+- **Turso Free** is a possible future alternative: its current pricing page lists 5 GB storage, 500 million monthly row reads, 10 million monthly row writes and 100 databases. It is SQLite/libSQL-oriented, but this Worker would still need a new connection layer instead of the native D1 binding and a full SQL/runtime re-test. Its pricing page currently also displays a notice that Turso is joining Supabase, so I would not migrate without reviewing the product roadmap first.
+- **Supabase Free** currently lists a 500 MB database, 50,000 monthly active users and 5 GB egress. Free projects may pause after a week of low database activity, and automatic daily backups are a paid-plan feature. That makes it a less attractive fit for a production Telegram bot unless you specifically need managed Postgres features.
+
+Official plan references: [Cloudflare D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/), [D1 limits](https://developers.cloudflare.com/d1/platform/limits/), [Turso pricing](https://turso.tech/pricing), [Supabase pricing](https://supabase.com/pricing), and [Supabase free-project pausing](https://supabase.com/kb/faqs/platform/free-project-pausing).
+
+No database provider is changed by v2.8. The actual usage of your Cloudflare account was not accessible from this local project, so compare the dashboard's real Row Metrics/storage before deciding whether D1 is approaching its limits. A migration should be considered only after reviewing that usage and preparing a tested export/restore plan.

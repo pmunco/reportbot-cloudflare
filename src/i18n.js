@@ -14,34 +14,37 @@ const S = {
   rules: {
     en: `📜 Rules
 
-1. Only German in the group. Persian/Arabic messages are deleted automatically.
-2. Write your daily report in private chat: tap «Write report», send your draft, review the AI revision, confirm to post.
-3. Your report does NOT have to be perfect – the point is to learn. Write it yourself first, then let the AI revise it into natural German.
-4. Use /dictionary &lt;word&gt; to suggest vocabulary for quizzes (admin approval required).
-5. Copied reports are rejected (checked against last 30 days).
-6. Your invite link is personal and valid for 1 hour. Anyone who joins without it is removed.
-7. Be respectful.
-8. Problems? Open Help and choose «Contact admin» (or use /support).`,
+1. Please write in German in group chats. Persian/Arabic-script messages are automatically deleted.
+2. Submit your daily report in the private bot chat: tap «Write report», send your draft, review the AI revision, and confirm only when you are happy with it.
+3. Your report does not have to be perfect. Write it yourself first; the AI helps improve the German. You are responsible for checking that the revised text still means what you intended.
+4. Use /dictionary <word> or reply to a message with /dictionary to suggest vocabulary. Suggestions are saved in the dictionary database and require admin approval before they can appear in quizzes.
+5. Reports are checked for copied text against reports from the previous 30 days in the same group.
+6. In standard learning groups, join only with your personal invite link (one use, valid for 1 hour). Exclusive groups are managed separately by their admins.
+7. In standard groups, the default monthly missed-report limit is 5 days. An admin can excuse a day (for example, illness); an excused day does not count as missed. Exclusive groups are exempt from automatic missed-day removal.
+8. Be respectful to other learners and admins.
+9. For help, open Help → Contact Admin or use /support.`,
     de: `📜 Regeln
 
-1. In der Gruppe nur Deutsch. Persische/arabische Nachrichten werden automatisch gelöscht.
-2. Schreibe deinen täglichen Bericht im privaten Chat: tippe auf „Bericht schreiben“, sende deinen Entwurf, prüfe die KI-Überarbeitung, bestätige zum Veröffentlichen.
-3. Dein Bericht muss NICHT perfekt sein – es geht ums Lernen. Schreibe ihn zuerst selbst, lass ihn dann von der KI in natürliches Deutsch überarbeiten.
-4. Nutze /dictionary &lt;Wort&gt; um Vokabeln für Quizze vorzuschlagen (Admin-Freigabe nötig).
-5. Kopierte Berichte werden abgelehnt (Prüfung gegen letzte 30 Tage).
-6. Dein Einladungslink ist persönlich und 1 Stunde gültig. Wer ohne ihn beitritt, wird entfernt.
-7. Sei respektvoll.
-8. Probleme? Öffne Help und wähle «Admin kontaktieren» (oder nutze /support).`,
+1. Bitte schreibe in Gruppenchats auf Deutsch. Nachrichten mit persischer/arabischer Schrift werden automatisch gelöscht.
+2. Reiche deinen Tagesbericht im privaten Bot-Chat ein: Tippe auf „Bericht schreiben“, sende deinen Entwurf, prüfe die KI-Überarbeitung und bestätige erst, wenn du zufrieden bist.
+3. Dein Bericht muss nicht perfekt sein. Schreibe ihn zuerst selbst; die KI hilft dir, dein Deutsch zu verbessern. Prüfe, ob der überarbeitete Text weiterhin das ausdrückt, was du sagen wolltest.
+4. Nutze /dictionary <Wort> oder antworte auf eine Nachricht mit /dictionary, um Vokabeln vorzuschlagen. Vorschläge werden in der Wörterbuch-Datenbank gespeichert und müssen von einem Admin freigegeben werden, bevor sie in Quizzen erscheinen.
+5. Berichte werden innerhalb derselben Gruppe mit Berichten der letzten 30 Tage auf kopierte Texte geprüft.
+6. In regulären Lerngruppen darfst du nur mit deinem persönlichen Einladungslink beitreten (einmalig verwendbar, 1 Stunde gültig). Exklusive Gruppen werden separat von ihren Admins verwaltet.
+7. In regulären Gruppen beträgt das standardmäßige Limit für fehlende Berichte 5 Tage pro Monat. Ein Admin kann einen Tag entschuldigen (zum Beispiel bei Krankheit); entschuldigte Tage zählen nicht als Fehlzeit. Exklusive Gruppen sind von der automatischen Entfernung wegen fehlender Berichte ausgenommen.
+8. Sei respektvoll gegenüber anderen Lernenden und Admins.
+9. Bei Fragen: Öffne Hilfe → Admin kontaktieren oder nutze /support.`,
     fa: `📜 قوانین
 
-۱. در گروه فقط آلمانی بنویسید. پیام‌های فارسی/عربی به‌طور خودکار حذف می‌شوند.
-۲. گزارش روزانه‌تان را در چت خصوصی بنویسید: روی «نوشتن گزارش» بزنید، پیش‌نویس بفرستید، بازنویسی هوش مصنوعی را ببینید، برای انتشار تأیید کنید.
-۳. گزارش شما لازم نیست بی‌نقص باشد – هدف یادگیری است. ابتدا خودتان بنویسید، سپس به هوش مصنوعی بگذارید به آلمانی طبیعی بازنویسی کند.
-۴. از /dictionary &lt;واژه&gt; برای پیشنهاد واژه برای کویزها استفاده کنید (تأیید ادمین لازم است).
-۵. گزارش‌های کپی‌شده رد می‌شوند (بررسی در ۳۰ روز اخیر).
-۶. لینک دعوت شما شخصی است و فقط ۱ ساعت اعتبار دارد. هر کسی بدون آن وارد شود حذف می‌شود.
-۷. محترمانه رفتار کنید.
-۸. مشکل دارید؟ وارد بخش Help شوید و «تماس با ادمین» را انتخاب کنید (یا /support).`,
+۱. لطفاً در گروه‌ها به آلمانی بنویسید. پیام‌هایی که با خط فارسی/عربی نوشته شوند به‌طور خودکار حذف می‌شوند.
+۲. گزارش روزانه را در گفت‌وگوی خصوصی ربات ارسال کنید: روی «نوشتن گزارش» بزنید، پیش‌نویس را بفرستید، بازنویسی هوش مصنوعی را بررسی کنید و فقط در صورت تأیید آن را منتشر کنید.
+۳. گزارش شما لازم نیست بی‌نقص باشد. ابتدا خودتان بنویسید؛ هوش مصنوعی به بهتر شدن آلمانی شما کمک می‌کند. حتماً بررسی کنید که متن بازنویسی‌شده هنوز همان منظور شما را منتقل می‌کند.
+۴. برای پیشنهاد واژه از /dictionary <واژه> استفاده کنید یا روی پیام موردنظر ریپلای کرده و /dictionary بفرستید. پیشنهادها در پایگاه داده واژگان ذخیره می‌شوند و پیش از ورود به کویز باید توسط ادمین تأیید شوند.
+۵. متن گزارش‌ها در همان گروه با گزارش‌های ۳۰ روز گذشته از نظر کپی بودن بررسی می‌شود.
+۶. در گروه‌های آموزشی عادی فقط با لینک دعوت شخصی خود وارد شوید (یک‌بار مصرف و دارای اعتبار ۱ ساعت). گروه‌های اختصاصی جداگانه توسط ادمین‌های خود مدیریت می‌شوند.
+۷. در گروه‌های عادی، سقف پیش‌فرض روزهای بدون گزارش ۵ روز در ماه است. ادمین می‌تواند یک روز را معذور کند (مثلاً به دلیل بیماری)؛ روز معذور غیبت محسوب نمی‌شود. گروه‌های اختصاصی از حذف خودکار به دلیل نداشتن گزارش معاف هستند.
+۸. با سایر زبان‌آموزان و ادمین‌ها محترمانه رفتار کنید.
+۹. برای دریافت کمک، وارد Help ← تماس با ادمین شوید یا از /support استفاده کنید.`,
   },
   rules_btn: {
     en: '✅ I have read and accept the rules',
@@ -57,6 +60,10 @@ const S = {
   b_lb: { en: '🏆 Leaderboard', de: '🏆 Rangliste', fa: '🏆 جدول رتبه‌بندی' },
   b_rem: { en: '⏰ Reminders: {state}', de: '⏰ Erinnerungen: {state}', fa: '⏰ یادآوری: {state}' },
   b_lang: { en: '🌐 Language', de: '🌐 Sprache', fa: '🌐 زبان' },
+  b_translation_language: { en: '🌍 Translation: {language}', de: '🌍 Übersetzung: {language}', fa: '🌍 زبان ترجمه: {language}' },
+  translation_language_prompt: { en: 'You chose German for the bot. Which language should I use when translating German reports and messages for you?', de: 'Du hast Deutsch als Bot-Sprache gewählt. In welche Sprache soll ich deutsche Berichte und Nachrichten für dich übersetzen?', fa: 'شما زبان ربات را آلمانی انتخاب کرده‌اید. ترجمه گزارش‌ها و پیام‌های آلمانی را به چه زبانی می‌خواهید؟' },
+  translation_language_required: { en: 'Please open the bot in private chat and choose Persian or English as your translation language in Settings.', de: 'Bitte öffne den Bot im privaten Chat und wähle unter Einstellungen Persisch oder Englisch als Übersetzungssprache.', fa: 'لطفاً در گفت‌وگوی خصوصی ربات، از بخش تنظیمات زبان ترجمه را روی فارسی یا انگلیسی قرار دهید.' },
+  translation_language_saved: { en: '✅ Translation language saved.', de: '✅ Übersetzungssprache gespeichert.', fa: '✅ زبان ترجمه ذخیره شد.' },
   b_rules: { en: '📜 Rules', de: '📜 Regeln', fa: '📜 قوانین' },
   b_help: { en: '❓ Help', de: '❓ Hilfe', fa: '❓ راهنما' },
   b_settings: { en: '⚙️ Settings', de: '⚙️ Einstellungen', fa: '⚙️ تنظیمات' },
@@ -100,6 +107,7 @@ const S = {
     fa: '✅ شما از قبل در گروه {level} هستید.',
   },
   queue_none: { en: 'You are not in any queue.', de: 'Du bist in keiner Warteschlange.', fa: 'شما در هیچ صفی نیستید.' },
+  group_banned: { en: '🚫 You are banned from every group at this level. An admin must unban you before you can request a new invite.', de: '🚫 Du bist aus allen Gruppen dieses Niveaus gesperrt. Ein Admin muss dich entsperren, bevor du erneut eine Einladung anfordern kannst.', fa: '🚫 شما از تمام گروه‌های این سطح مسدود شده‌اید. برای دریافت لینک جدید، ابتدا ادمین باید شما را از مسدودی خارج کند.' },
 
   change_wait: {
     en: '🔒 You can change your level only once a week. Try again in {days} day(s).',
@@ -307,10 +315,12 @@ const S = {
   ai_support_title: { en: '🤖 AI Support Chat', de: '🤖 KI-Support-Chat', fa: '🤖 چت پشتیبانی هوشمند' },
   ai_support_prompt: { en: 'Ask me anything about the bot, German learning, reports, quizzes, or themes! Questions and answers are saved for admin review and support improvements.', de: 'Frag mich alles über den Bot, Deutschlernen, Berichte, Quizze oder Themen! Fragen und Antworten werden für die Admin-Prüfung und zur Verbesserung des Supports gespeichert.', fa: 'هر سوالی درباره ربات، یادگیری آلمانی، گزارش‌ها، کویزها یا تم‌ها داری بپرس! پرسش‌ها و پاسخ‌ها برای بررسی ادمین و بهتر شدن پشتیبانی ذخیره می‌شوند.' },
   ai_support_error: { en: '⚠️ AI Support is temporarily unavailable. Please try again later or return to Help.', de: '⚠️ Der KI-Support ist vorübergehend nicht erreichbar. Bitte versuche es später erneut oder gehe zurück zu Hilfe.', fa: '⚠️ پشتیبانی هوشمند موقتاً در دسترس نیست. لطفاً بعداً دوباره تلاش کنید یا به بخش Help برگردید.' },
+  ai_support_log_failed: { en: 'I could not securely save this question and answer, so I have not sent the answer. Please try again in a moment.', de: 'Ich konnte diese Frage und Antwort nicht sicher speichern und habe die Antwort deshalb nicht gesendet. Bitte versuche es gleich noch einmal.', fa: 'نتوانستم سؤال و پاسخ را با اطمینان در پایگاه داده ذخیره کنم؛ بنابراین پاسخ را ارسال نکردم. لطفاً کمی بعد دوباره تلاش کنید.' },
   ai_banned: { en: '🚫 AI Support is currently unavailable for this account. If you think this is a mistake, please check the Help section.', de: '🚫 Der KI-Support ist für dieses Konto derzeit nicht verfügbar. Wenn du einen Fehler vermutest, schau bitte im Hilfe-Bereich nach.', fa: '🚫 در حال حاضر دسترسی این حساب به پشتیبانی هوشمند فعال نیست. اگر فکر می‌کنید اشتباهی رخ داده، بخش راهنما را ببینید.' },
   ai_abuse_logged: { en: '⚠️ Your message was flagged and logged. Repeated violations will result in a ban.', de: '⚠️ Deine Nachricht wurde markiert und protokolliert. Wiederholte Verstöße führen zum Ausschluss.', fa: '⚠️ پیام شما علامت‌گذاری و ثبت شد. تکرار نقض قوانین منجر به بن شدن می‌شود.' },
   b_contact_admin: { en: '💬 Contact Admin Directly', de: '💬 Admin direkt kontaktieren', fa: '💬 تماس مستقیم با ادمین' },
-  b_clear_chat: { en: '🗑 Clear Chat History', de: '🗑 Chat-Verlauf löschen', fa: '🗑 حذف تاریخچه چت' },
+  b_clear_chat: { en: '🗑 Reset chat context', de: '🗑 Chat-Kontext zurücksetzen', fa: '🗑 بازنشانی زمینه گفت‌وگو' },
+  ai_chat_cleared: { en: '✅ Recent AI chat context was reset. Your questions and the bot’s answers remain saved in the database audit log.', de: '✅ Der aktuelle KI-Chat-Kontext wurde zurückgesetzt. Deine Fragen und die Antworten des Bots bleiben im Datenbank-Protokoll gespeichert.', fa: '✅ زمینه گفت‌وگوی اخیر هوش مصنوعی بازنشانی شد. پرسش‌ها و پاسخ‌های ربات همچنان در گزارش پایگاه داده ذخیره هستند.' },
 
   // Rules editing (v2.1)
   b_edit_rules: { en: '✏️ Edit Rules', de: '✏️ Regeln bearbeiten', fa: '✏️ ویرایش قوانین' },
@@ -384,99 +394,9 @@ const S = {
   },
 
   faq: {
-    en: `❓ FAQ
-
-1. How do I join a group?
-Menu → «Choose level». If a seat is free you get a personal link (valid for 1 hour). If not, you join the queue.
-
-2. My link doesn't work / expired.
-Every link works once, only for you, for 1 hour. Request a new one in the menu.
-
-3. Why was my report rejected?
-It must meet the minimum length and not be a copy of an earlier report (checked against last 30 days). Reports are now submitted via private chat «Write report» button.
-
-4. Does my report have to be perfect?
-No. Write it yourself in private chat, the AI revises it into natural German, you review and confirm to post.
-
-5. Can I change my level?
-Yes, once a week: menu → «Change level».
-
-6. Why was I removed from the group?
-Too many missed report days in a month (default 5) or joining without your own link. After a missed-days removal you can request a seat again after 7 days.
-
-7. What is an excused day?
-The admin can excuse a day (e.g. illness). It doesn't count as missed and keeps your streak.
-
-8. How do I leave the queue?
-Menu → «Queue position» → «Leave queue».
-
-9. How do I suggest vocabulary for quizzes?
-Use /dictionary &lt;word&gt; or reply to a message with /dictionary. Admins approve/reject suggestions.
-
-10. I have another problem.
-Menu → «Contact admin» (or /support).`,
-    de: `❓ FAQ
-
-1. Wie komme ich in eine Gruppe?
-Menü → «Niveau wählen». Ist ein Platz frei, bekommst du einen persönlichen Link (1 Stunde gültig). Sonst kommst du in die Warteschlange.
-
-2. Mein Link funktioniert nicht / ist abgelaufen.
-Jeder Link gilt nur einmal, nur für dich und 1 Stunde. Fordere im Menü einen neuen an.
-
-3. Warum wurde mein Bericht abgelehnt?
-Er muss die Mindestlänge erfüllen und darf keine Kopie eines früheren Berichts sein (Prüfung gegen letzte 30 Tage). Berichte werden jetzt über den privaten Chat-Button „Bericht schreiben“ eingereicht.
-
-4. Muss mein Bericht perfekt sein?
-Nein. Schreibe ihn im privaten Chat, die KI überarbeitet ihn zu natürlichem Deutsch, du prüfst und bestätigst zum Veröffentlichen.
-
-5. Kann ich mein Niveau wechseln?
-Ja, einmal pro Woche: Menü → «Niveau wechseln».
-
-6. Warum wurde ich aus der Gruppe entfernt?
-Zu viele verpasste Berichtstage in einem Monat (Standard 5) oder Beitritt ohne eigenen Link. Nach einer Entfernung wegen verpasster Tage kannst du nach 7 Tagen erneut einen Platz anfragen.
-
-7. Was ist ein entschuldigter Tag?
-Der Admin kann einen Tag entschuldigen (z. B. Krankheit). Er zählt nicht als verpasst und erhält deine Serie.
-
-8. Wie verlasse ich die Warteschlange?
-Menü → «Warteposition» → «Warteschlange verlassen».
-
-9. Wie schlage ich Vokabeln für Quizze vor?
-Nutze /dictionary &lt;Wort&gt; oder antworte auf eine Nachricht mit /dictionary. Admins genehmigen/lehnen ab.
-
-10. Ich habe ein anderes Problem.
-Menü → «Admin kontaktieren» (oder /support).`,
-    fa: `❓ پرسش‌های متداول
-
-۱. چطور وارد گروه شوم؟
-منو ← «انتخاب سطح». اگر جایی خالی باشد یک لینک شخصی می‌گیرید (۱ ساعت اعتبار). در غیر این صورت وارد صف می‌شوید.
-
-۲. لینک من کار نمی‌کند / منقضی شده.
-هر لینک فقط یک‌بار، فقط برای خودتان و ۱ ساعت معتبر است. از منو لینک جدید بگیرید.
-
-۳. چرا گزارشم رد شد؟
-گزارش باید حداقل طول را داشته باشد و کپی گزارش قبلی نباشد (بررسی در ۳۰ روز اخیر). گزارش‌ها اکنون از طریق دکمه «نوشتن گزارش» در چت خصوصی ارسال می‌شوند.
-
-۴. آیا گزارشم باید بی‌نقص باشد؟
-نه. خودتان در چت خصوصی بنویسید، هوش مصنوعی آن را به آلمانی طبیعی بازنویسی می‌کند، شما بررسی و برای انتشار تأیید می‌کنید.
-
-۵. می‌توانم سطحم را عوض کنم؟
-بله، هفته‌ای یک بار: منو ← «تغییر سطح».
-
-۶. چرا از گروه حذف شدم؟
-به‌خاطر نداشتن گزارش در روزهای زیاد یک ماه (پیش‌فرض ۵ روز) یا ورود بدون لینک شخصی. بعد از حذف به‌خاطر گزارش‌نداشتن، ۷ روز بعد می‌توانید دوباره درخواست دهید.
-
-۷. روز معذور چیست؟
-ادمین می‌تواند یک روز را معذور کند (مثلاً بیماری). غیبت حساب نمی‌شود و رکورد شما حفظ می‌شود.
-
-۸. چطور از صف خارج شوم؟
-منو ← «جایگاه در صف» ← «خروج از صف».
-
-۹. چطور واژه برای کویزها پیشنهاد دهم؟
-از /dictionary &lt;واژه&gt; استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید. ادمین‌ها پیشنهادها را تأیید/رد می‌کنند.
-
-۱۰. مشکل دیگری دارم.
-منو ← «تماس با ادمین» (یا /support).`,
+    en: 'Choose one of the common questions below. AI Support will answer it. Your question and the bot’s answer are saved in the database and may be reviewed by admins for support and service improvement. You can also ask your own question.',
+    de: 'Wähle unten eine häufige Frage aus. Der KI-Support beantwortet sie. Deine Frage und die Antwort des Bots werden in der Datenbank gespeichert und können von Admins zur Unterstützung und Verbesserung des Dienstes geprüft werden. Du kannst auch eine eigene Frage stellen.',
+    fa: 'یکی از پرسش‌های پرتکرار زیر را انتخاب کنید تا پشتیبانی هوشمند پاسخ دهد. سؤال شما و پاسخ ربات در پایگاه داده ذخیره می‌شود و ممکن است ادمین‌ها برای پشتیبانی و بهبود سرویس آن را بررسی کنند. همچنین می‌توانید سؤال دلخواه خودتان را بپرسید.',
   },
 
   help_general: {
@@ -527,10 +447,11 @@ Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschr
     fa: 'برای دریافت راهنمایی، یکی از بخش‌های زیر را انتخاب کنید:',
   },
   b_help_guide: {
-    en: '📖 Help guide',
-    de: '📖 Hilfe',
-    fa: '📖 راهنمای استفاده',
+    en: '📖 Command guide',
+    de: '📖 Befehlsübersicht',
+    fa: '📖 راهنمای دستورها',
   },
+  b_ask_question: { en: '💬 Ask your question', de: '💬 Eigene Frage stellen', fa: '💬 سؤال خودتان را بپرسید' },
   deployment_update: {
     en: '🎉 The bot has been updated to {version}!\n\nTo apply the latest changes in your private chat, please send /start to the bot.',
     de: '🎉 Der Bot wurde auf {version} aktualisiert!\n\nDamit die Änderungen im privaten Chat übernommen werden, sende bitte /start an den Bot.',
@@ -538,13 +459,97 @@ Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschr
   },
 };
 
+export const BEGINNER_FAQ = {
+  en: [
+    'How do I join a learning group?',
+    'What do A2, B1 and B2/C1 mean, and which level should I choose?',
+    'How do I write and submit my daily report?',
+    'Why might my report be rejected?',
+    'What does the AI change in my report, and do I have to approve it?',
+    'How can I see my streak and the group status?',
+    'What happens if I miss a day, and how do I request an excuse?',
+    'My invite link expired or does not work. What should I do?',
+    'How do I leave the queue or change my group level?',
+    'How do I add a word to the dictionary and use vocabulary quizzes?',
+  ],
+  de: [
+    'Wie komme ich in eine Lerngruppe?',
+    'Was bedeuten A2, B1 und B2/C1 und welches Niveau soll ich wählen?',
+    'Wie schreibe und sende ich meinen Tagesbericht?',
+    'Warum kann mein Bericht abgelehnt werden?',
+    'Was ändert die KI an meinem Bericht und muss ich zustimmen?',
+    'Wie sehe ich meine Serie und den Gruppenstatus?',
+    'Was passiert, wenn ich einen Tag verpasse, und wie bitte ich um Entschuldigung?',
+    'Mein Einladungslink ist abgelaufen oder funktioniert nicht. Was soll ich tun?',
+    'Wie verlasse ich die Warteschlange oder ändere mein Niveau?',
+    'Wie füge ich ein Wort zum Wörterbuch hinzu und nutze Vokabelquizze?',
+  ],
+  fa: [
+    'چطور وارد یک گروه آموزشی شوم؟',
+    'سطح‌های A2 و B1 و B2/C1 چه تفاوتی دارند و کدام را انتخاب کنم؟',
+    'چطور گزارش روزانه‌ام را بنویسم و ارسال کنم؟',
+    'چه دلایلی ممکن است باعث رد شدن گزارش من شود؟',
+    'هوش مصنوعی چه تغییراتی در گزارش من می‌دهد و آیا باید آن را تأیید کنم؟',
+    'چطور استریک و وضعیت گروه را ببینم؟',
+    'اگر یک روز گزارش ندهم چه می‌شود و چطور درخواست معذوریت بدهم؟',
+    'لینک دعوت من منقضی شده یا کار نمی‌کند؛ چه کار کنم؟',
+    'چطور از صف خارج شوم یا سطح گروه را تغییر دهم؟',
+    'چطور واژه‌ای به دیکشنری اضافه کنم و از کویز واژگان استفاده کنم؟',
+  ],
+};
+
+export const BEGINNER_FAQ_CONTEXT = [
+  {
+    question: 'How do I join a learning group?',
+    answer: 'Open the private bot chat and press Start. Choose a learning level and request a seat. If no seat is free, you stay in the queue; when a seat becomes available, the bot sends you a personal invite link. The link is for one person, can be used once, and expires after one hour. Do not share it.',
+  },
+  {
+    question: 'What do A2, B1 and B2/C1 mean, and which level should I choose?',
+    answer: 'A2, B1 and B2/C1 are the learning group levels. Choose the level that best matches your current German ability. If you are unsure, ask a group admin for guidance. After choosing a level, a change is normally available once per week.',
+  },
+  {
+    question: 'How do I write and submit my daily report?',
+    answer: 'Use the private bot menu and choose Write report. Send your own German draft in the private chat. The bot shows an AI revision, explanations and a translation. Review the revised text and confirm it when you are ready; only then is it posted to your assigned learning group.',
+  },
+  {
+    question: 'Why might my report be rejected?',
+    answer: 'A report can be rejected if it is too short for the group requirements, if the same text was already used in that group during the previous 30 days, if you already submitted a report for that day, or if the draft has expired. If the message is unclear, contact an admin.',
+  },
+  {
+    question: 'What does the AI change in my report, and do I have to approve it?',
+    answer: 'The AI helps correct German grammar, spelling and unnatural phrasing while preserving your meaning. It can also show explanations, useful vocabulary and a translation. It does not publish automatically: read the revision and press Confirm yourself when you agree with it.',
+  },
+  {
+    question: 'How can I see my streak and the group status?',
+    answer: 'Use the Streak button in the private bot menu to see your personal streak. The pinned group status report shows the last seven days: green means a report was submitted, yellow means the day was excused, red means a missed report, white means the member had not joined yet, and the open circle marks today while the day is still in progress.',
+  },
+  {
+    question: 'What happens if I miss a day, and how do I request an excuse?',
+    answer: 'In standard learning groups, the default is five days without a report in a month before automatic removal. An admin can excuse a day, for example because of illness; an excused day is not counted as missed. Exclusive groups do not use automatic missed-day removal. If you need an excuse, contact an admin.',
+  },
+  {
+    question: 'My invite link expired or does not work. What should I do?',
+    answer: 'Invite links are personal, single-use and valid for one hour. If the link expired or was already used, open the private bot and choose your learning level again to request a new place. If the problem continues, contact an admin. Do not use another member’s link.',
+  },
+  {
+    question: 'How do I leave the queue or change my group level?',
+    answer: 'Use the private bot menu to leave the queue if you no longer want a seat. If you already have a level, use Change level; level changes are normally limited to once per week. If a button is unavailable, the bot will show the reason or remaining wait time.',
+  },
+  {
+    question: 'How do I add a word to the dictionary and use vocabulary quizzes?',
+    answer: 'Send /dictionary followed by a German word, or reply to a message with /dictionary. The suggestion is saved and sent to admins for approval. Approved dictionary entries can be used in vocabulary quizzes. A quiz may appear in the report-publishing flow when one is available for you.',
+  },
+];
+
 export const ADMIN_HELP = `🛠 Admin only
 /panel – admin panel in private chat (inbox, broadcast, summary, groups, excuses, limits, backup)
 /backup – send a backup file of the whole database (private chat)
 /addgroup – inside a group: register it as a level group (A2 / B1 / B2-C1)
 /addgroup exclusive – private group: no queue, no seat limit, no kicking of joiners; you add people yourself
 /removegroup – inside a group: unregister it
-/invalidate – reply to a report to invalidate it`;
+/invalidate – reply to a report to invalidate it
+/kick – reply to a member's message (or use /kick USER_ID) to permanently ban them from this group
+/unban – reply to the banned user's message (or use /unban USER_ID) to remove the ban; they must request a new invite`;
 
 export function t(lang, key, vars = {}) {
   const entry = S[key];
@@ -560,6 +565,6 @@ export function getDefaultRules(lang) {
   return entry[lang] ?? entry.en;
 }
 
-export function helpText(lang) {
-  return t(lang, 'help_general') + '\n\n' + ADMIN_HELP;
+export function helpText(lang, includeAdmin = false) {
+  return t(lang, 'help_general') + (includeAdmin ? '\n\n' + ADMIN_HELP : '');
 }

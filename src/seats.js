@@ -28,7 +28,8 @@ export async function notifyAdmins(bot, env, text, options = {}) {
   }
 }
 
-// kick = ban + unban (user may come back with a NEW link)
+// Automatic queue/missed-day kick = ban + unban (user may later request a new link).
+// Manual admin bans use banChatMember directly and remain active until /unban.
 export async function kickUser(bot, chatId, userId) {
   await bot.api.banChatMember(chatId, userId);
   await bot.api.unbanChatMember(chatId, userId, { only_if_banned: true });
@@ -57,6 +58,9 @@ export async function freeSeats(bot, env, g) {
 }
 
 async function createInviteFor(bot, env, g, userId) {
+  if (await db.isGroupMemberBanned(env.DB, g.chat_id, userId)) {
+    throw new Error(`User ${userId} is manually banned from group ${g.chat_id}.`);
+  }
   const expire = nowSec() + LINK_TTL;
   const res = await bot.api.createChatInviteLink(g.chat_id, {
     name: `u${userId}`,
@@ -69,6 +73,12 @@ async function createInviteFor(bot, env, g, userId) {
 }
 
 export async function sendInvite(bot, env, userId, level, link) {
+  const invite = await db.getInvite(env.DB, link);
+  if (invite && await db.isGroupMemberBanned(env.DB, invite.chat_id, userId)) {
+    try { await bot.api.revokeChatInviteLink(invite.chat_id, link); } catch {}
+    await db.setInviteStatus(env.DB, link, 'revoked');
+    throw new Error('This user is manually banned from the invited group.');
+  }
   const lang = await db.getLang(env.DB, userId);
   const previousId = Number(await db.getState(env.DB, userId, 'group_invite_message_id') || 0);
   if (previousId) await bot.api.deleteMessage(userId, previousId).catch(() => {});
@@ -110,8 +120,12 @@ async function fillSeatsLocked(bot, env, level) {
   for (const g of groups) {
     let free = await freeSeats(bot, env, g);
     while (free > 0) {
-      const next = await db.peekQueue(env.DB, level);
-      if (!next) return;
+      const next = await db.peekQueueForGroup(env.DB, level, g.chat_id);
+      // This group may have no eligible queued users because they are all
+      // manually banned here. Continue to the next group at the same level.
+      if (!next) break;
+      // A manual group ban is permanent until an admin uses /unban. Skip banned users
+      // for this destination without blocking other eligible users in the same queue.
 
       let link;
       try {
@@ -157,13 +171,24 @@ export async function requestSeat(bot, env, userId, level) {
   const mem = await db.getUserGroups(env.DB, userId);
   if (mem.some((g) => g.level === level)) return { status: 'member', level };
 
+  const candidateGroups = await db.getLevelGroups(env.DB, level);
+  if (candidateGroups.length) {
+    const bannedEverywhere = await Promise.all(candidateGroups.map(g => db.isGroupMemberBanned(env.DB, g.chat_id, userId)));
+    if (bannedEverywhere.every(Boolean)) return { status: 'banned', level };
+  }
+
   const q = await db.getQueueRow(env.DB, userId);
   if (q) return { status: 'queued', level: q.level, pos: await db.queuePosition(env.DB, userId), already: true };
 
   const invs = await db.getActiveInvitesForUser(env.DB, userId);
-  if (invs.length) {
-    await sendInvite(bot, env, userId, invs[0].level, invs[0].link);
-    return { status: 'invited', level: invs[0].level };
+  for (const invite of invs) {
+    if (await db.isGroupMemberBanned(env.DB, invite.chat_id, userId)) {
+      await revokeInvite(bot, invite);
+      await db.setInviteStatus(env.DB, invite.link, 'revoked');
+    } else {
+      await sendInvite(bot, env, userId, invite.level, invite.link);
+      return { status: 'invited', level: invite.level };
+    }
   }
 
   await db.enqueue(env.DB, userId, level, nowSec());

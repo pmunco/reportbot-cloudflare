@@ -48,7 +48,13 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS idx_message_cleanup_due ON message_cleanup(trigger, delete_at)",
   "CREATE TABLE IF NOT EXISTS translation_usage_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    user_id INTEGER NOT NULL,\n    chat_id INTEGER NOT NULL,\n    created_at INTEGER NOT NULL,\n    source_key TEXT UNIQUE\n)",
   "CREATE INDEX IF NOT EXISTS idx_translation_usage_user_time\n    ON translation_usage_events(user_id, created_at)",
-  "CREATE INDEX IF NOT EXISTS idx_translation_usage_chat_time\n    ON translation_usage_events(chat_id, created_at)"
+  "CREATE INDEX IF NOT EXISTS idx_translation_usage_chat_time\n    ON translation_usage_events(chat_id, created_at)",
+  "ALTER TABLE users ADD COLUMN translation_lang TEXT",
+  "CREATE TABLE IF NOT EXISTS group_bans (\n    chat_id INTEGER NOT NULL,\n    user_id INTEGER NOT NULL,\n    banned_by INTEGER NOT NULL,\n    reason TEXT,\n    created_at INTEGER NOT NULL,\n    is_active INTEGER NOT NULL DEFAULT 1,\n    unbanned_by INTEGER,\n    unbanned_at INTEGER,\n    PRIMARY KEY (chat_id, user_id)\n)",
+  "CREATE INDEX IF NOT EXISTS idx_group_bans_active ON group_bans(chat_id, is_active, user_id)",
+  "CREATE TABLE IF NOT EXISTS analytics_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_name TEXT NOT NULL,\n    user_id INTEGER,\n    chat_id INTEGER,\n    properties TEXT NOT NULL DEFAULT '{}',\n    created_at INTEGER NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS idx_analytics_event_time ON analytics_events(event_name, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_analytics_user_time ON analytics_events(user_id, created_at DESC)"
 ];
 
 const initialized = new WeakMap();
