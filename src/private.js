@@ -720,7 +720,39 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
         }
       }
 
-      // 3) Broadcast to one or more selected groups. Bot API sends bypass the
+      // 3) Create a brand-new channel announcement from text written by the admin.
+      const annNew = await db.getState(env.DB, 0, `ann_new_${ctx.from.id}`);
+      if (annNew) {
+        await db.delState(env.DB, 0, `ann_new_${ctx.from.id}`);
+        const startedAt = Number(annNew) || 0;
+        if (seats.nowSec() - startedAt >= BCAST_WINDOW) {
+          await ctx.deleteMessage().catch(() => {});
+          return sendForNextAction(ctx, '⌛ Announcement composition expired. Open Announcements and choose “Write a new announcement” again.');
+        }
+        const raw = String(text || '').slice(0, 3500).trim();
+        const formatted = ai.toTelegramHtml(raw);
+        if (!formatted) {
+          await ctx.deleteMessage().catch(() => {});
+          return sendForNextAction(ctx, '❌ The announcement cannot be empty.');
+        }
+        const firstLine = raw.split(/\r?\n/).find(line => line.trim()) || 'Custom announcement';
+        const titleText = firstLine.replace(/<[^>]*>/g, '').replace(/[*_`]/g, '')
+          .replace(/&(?:amp|lt|gt|quot);/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 44) || 'Custom announcement';
+        const stamp = Date.now();
+        const draft = await db.createAnnouncementDraft(env.DB, {
+          slug: `manual-${ctx.from.id}-${stamp}-${ctx.message.message_id}`,
+          title: `✍️ ${titleText}`,
+          text: formatted,
+          provider: 'manual',
+          created_at: stamp,
+          updated_at: stamp,
+        });
+        await ctx.deleteMessage().catch(() => {});
+        if (!draft) return showAnnouncementList(ctx, '❌ Could not save the new announcement. Please try again.');
+        return showAnnouncementDraft(ctx, draft, '✅ Your announcement is saved as a draft. Review it before publishing.');
+      }
+
+      // 5) Broadcast to one or more selected groups. Bot API sends bypass the
       // incoming Persian/Arabic message filter by design.
       const groupInput = await db.getState(env.DB, 0, `group_bcast_input_${ctx.from.id}`);
       if (groupInput) {
@@ -1050,6 +1082,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       .trim()
   );
 
+  const announcementBody = (draft) => String(draft?.slug || '').startsWith('manual-')
+    ? ai.toTelegramHtml(draft.text)
+    : publicAnnouncementBody(draft?.text);
+
   const ANNOUNCEMENT_SOURCES = [
     {
       slug: 'intro',
@@ -1089,11 +1125,11 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     },
     {
       slug: 'v2.1-help-updates',
-      title: '🧭 v2.1 · راهنما و اطلاع‌رسانی به‌روزرسانی‌ها',
-      version: '2.1',
+      title: '🧭 v2.2 · راهنما و اطلاع‌رسانی به‌روزرسانی‌ها',
+      version: '2.2',
       templateOnly: true,
       source: 'اطلاعیه فارسی برای کاربران عادی درباره تغییرات قابل مشاهده نسخه ۲.۱: انتقال پرسش‌های متداول FAQ و پشتیبانی هوشمند AI Support به بخش Help. پس از انتشار نسخه جدید ربات، کاربر پیام اطلاع‌رسانی متناسب با زبان انتخابی خود دریافت می‌کند و برای بارگذاری تغییرات در گفت‌وگوی خصوصی باید /start را بزند. موارد مدیریتی کانال، پیش‌نویس اطلاعیه‌ها و قابلیت‌های broadcast را ذکر نکن.',
-      fallback: `<b>🧭 v2.1 | دسترسی آسان‌تر به راهنما و پشتیبانی</b>
+      fallback: `<b>🧭 v2.2 | دسترسی آسان‌تر به راهنما و پشتیبانی</b>
 
 • بخش پرسش‌های متداول (FAQ) و پشتیبانی هوشمند (AI Support) به قسمت <b>Help</b> منتقل شدند؛ برای راهنمایی و پرسیدن سؤال می‌توانید از همین بخش استفاده کنید.
 
@@ -1111,6 +1147,25 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
   async function ensureAnnouncementDrafts() {
     await db.recoverStaleAnnouncementPosts(env.DB);
+    // The admin confirmed that the second historical Persian notice is v2.2.
+    // Relabel an existing seed once without changing its published channel post.
+    const v22Relabelled = await db.getState(env.DB, 0, 'announcement_v22_help_label_migrated');
+    if (!v22Relabelled) {
+      const existing = (await db.listAnnouncementDrafts(env.DB, 10)).find(x => x.slug === 'v2.1-help-updates');
+      if (!existing || existing.status !== 'posting') {
+        if (existing) {
+          const title = String(existing.title || '').replace(/^🧭 v2\.1/, '🧭 v2.2');
+          const text = String(existing.text || '').replace(
+            '<b>🧭 v2.1 | دسترسی آسان‌تر به راهنما و پشتیبانی</b>',
+            '<b>🧭 v2.2 | دسترسی آسان‌تر به راهنما و پشتیبانی</b>'
+          );
+          if (title !== existing.title || text !== existing.text) {
+            await db.relabelAnnouncementDraft(env.DB, existing.id, title, text);
+          }
+        }
+        await db.setState(env.DB, 0, 'announcement_v22_help_label_migrated', '1');
+      }
+    }
     // The old one-click test announcements were deleted from the channel by
     // the admin; clear their cached FAQ context once so they are not shown as live updates.
     const migrated = await db.getState(env.DB, 0, 'announcement_manager_v23_initialized');
@@ -1159,19 +1214,14 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
   async function showAnnouncementList(ctx, note = '') {
     const drafts = await ensureAnnouncementDrafts();
-    drafts.sort((left, right) => {
-      const leftRelease = String(left.slug || '').startsWith('release-');
-      const rightRelease = String(right.slug || '').startsWith('release-');
-      if (leftRelease !== rightRelease) return leftRelease ? -1 : 1;
-      return Number(right.id) - Number(left.id);
-    });
-    const kb = new InlineKeyboard();
+    // DB returns newest first. Keep this order so a newly written announcement is immediately visible.
+    const kb = new InlineKeyboard().text('✍️ Write a new announcement', 'a:annnew').row();
     for (const draft of drafts) {
       const status = draft.status === 'posted' ? '📤' : draft.status === 'posting' ? '⏳' : '📝';
       kb.text(`${status} ${draft.title}`.slice(0, 60), `a:annopen:${draft.id}`).row();
     }
     kb.text('⬅️ Admin panel', 'a:menu');
-    const text = `📣 Announcement drafts\n\nShowing the latest ${drafts.length} of 10 announcements. Older drafts are automatically removed when new ones are added.\nChoose a draft to preview, edit or publish.\n\n${note}`;
+    const text = `📣 Announcement drafts\n\nShowing the 10 latest non-publishing announcements, plus any currently being published. New drafts replace the oldest non-publishing entry when the list is full.\nYou can write your own post, preview it, edit it and publish it as the bot.\n\nDeleting an item here removes it from this bot list only; it never deletes a post already published in the channel.\n\n${note}`;
     return show(ctx, text.trim(), kb);
   }
 
@@ -1185,10 +1235,12 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     }
     if (draft.status === 'posting') {
       kb.text('🔄 Refresh status', `a:annopen:${draft.id}`).row();
+    } else {
+      kb.text('🗑 Delete from bot', `a:anndelete:${draft.id}`).row();
     }
     kb.text('⬅️ Announcement list', 'a:ann');
     const provider = draft.provider ? `\n\n<i>Prepared by: ${escHtml(draft.provider)}</i>` : '';
-    const channelText = withVersionFooter(publicAnnouncementBody(draft.text), announcementVersion(draft));
+    const channelText = withVersionFooter(announcementBody(draft), announcementVersion(draft));
     const body = `<b>${escHtml(draft.title)}</b> · <i>${status}</i>\n\n${channelText}${provider}${note ? `\n\n${escHtml(note)}` : ''}`;
     return show(ctx, body, kb, { parse_mode: 'HTML', disable_web_page_preview: true });
   }
@@ -1529,6 +1581,42 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       return showAnnouncementList(ctx);
     }
 
+    if (act === 'annnew') {
+      await db.setState(env.DB, 0, `ann_new_${ctx.from.id}`, String(seats.nowSec()));
+      return show(ctx,
+        '✍️ Write a new channel announcement\n\nSend the complete message in your next message. The bot will save it as a draft, show you a preview, and wait for you to press Post. Supported formatting includes bold, italic, code, links and Markdown.\n\nYour text will be posted by Strenger Lehrer with the current version footer.',
+        new InlineKeyboard().text('✖️ Cancel', 'a:annnewcancel'),
+        { parse_mode: 'HTML' });
+    }
+
+    if (act === 'annnewcancel') {
+      await db.delState(env.DB, 0, `ann_new_${ctx.from.id}`);
+      return showAnnouncementList(ctx, 'New announcement cancelled.');
+    }
+
+    if (act === 'anndelete') {
+      const draft = await db.getAnnouncementDraft(env.DB, Number(a));
+      if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
+      if (draft.status === 'posting') return showAnnouncementDraft(ctx, draft, '⚠️ This announcement is currently being published and cannot be deleted yet.');
+      const kb = new InlineKeyboard()
+        .text('🗑 Delete from bot only', `a:anndelconfirm:${draft.id}`).row()
+        .text('✖️ Keep announcement', `a:annopen:${draft.id}`);
+      return show(ctx,
+        `<b>Delete this announcement from the bot?</b>\n\n${escHtml(draft.title)}\n\nThis removes only the draft entry from the bot's Announcements list. <b>It will NOT delete or edit any message already published in the Telegram channel.</b>`,
+        kb, { parse_mode: 'HTML' });
+    }
+
+    if (act === 'anndelconfirm') {
+      const draftId = Number(a);
+      const draft = await db.getAnnouncementDraft(env.DB, draftId);
+      if (!draft) return showAnnouncementList(ctx, 'This draft is already gone.');
+      if (draft.status === 'posting') return showAnnouncementDraft(ctx, draft, '⚠️ This announcement is currently being published and cannot be deleted yet.');
+      const deleted = await db.deleteAnnouncementDraft(env.DB, draftId);
+      return showAnnouncementList(ctx, deleted
+        ? '🗑 Removed from the bot only. Any existing channel post remains untouched.'
+        : '❌ Could not delete this draft. Please refresh and try again.');
+    }
+
     if (act === 'annopen') {
       const draft = await db.getAnnouncementDraft(env.DB, Number(a));
       return showAnnouncementDraft(ctx, draft);
@@ -1552,7 +1640,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       const draftId = Number(a);
       let draft = await db.getAnnouncementDraft(env.DB, draftId);
       if (!draft) return showAnnouncementList(ctx, 'Draft not found.');
-      const publicBody = publicAnnouncementBody(draft.text);
+      const publicBody = announcementBody(draft);
       if (!publicBody) {
         return showAnnouncementDraft(ctx, draft, '⚠️ This draft contains no user-facing update after admin-only content is removed. Add a public user update before publishing.');
       }

@@ -551,7 +551,13 @@ export async function updateDeploymentNotice(db, versionId, lastUserId, sentInc,
 // ---- v2.3: editable channel announcement drafts ----
 export async function listAnnouncementDrafts(db, limit = 10) {
   const r = await db.prepare(
-    'SELECT * FROM announcement_drafts ORDER BY id DESC LIMIT ?'
+    `SELECT * FROM announcement_drafts
+     WHERE status = 'posting'
+        OR id IN (
+          SELECT id FROM announcement_drafts
+          WHERE status != 'posting' ORDER BY id DESC LIMIT ?
+        )
+     ORDER BY id DESC`
   ).bind(Math.max(1, Math.min(10, Number(limit) || 10))).all();
   return r.results || [];
 }
@@ -569,9 +575,29 @@ export async function createAnnouncementDraft(db, draft) {
   ).bind(draft.slug, draft.title, draft.text, draft.provider || null, draft.created_at || Date.now(), draft.updated_at || Date.now()).run();
   const row = await db.prepare('SELECT * FROM announcement_drafts WHERE slug = ?').bind(draft.slug).first();
   await db.prepare(
-    'DELETE FROM announcement_drafts WHERE id NOT IN (SELECT id FROM announcement_drafts ORDER BY id DESC LIMIT 10)'
+    `DELETE FROM announcement_drafts
+     WHERE status != 'posting'
+       AND id NOT IN (
+         SELECT id FROM announcement_drafts
+         WHERE status != 'posting' ORDER BY id DESC LIMIT 10
+       )`
   ).run();
   return row;
+}
+
+export async function relabelAnnouncementDraft(db, id, title, text) {
+  const result = await db.prepare(
+    `UPDATE announcement_drafts SET title = ?, text = ?, updated_at = ?
+     WHERE id = ? AND status != 'posting'`
+  ).bind(String(title), String(text), Date.now(), Number(id)).run();
+  return Number(result?.meta?.changes || 0) > 0;
+}
+
+export async function deleteAnnouncementDraft(db, id) {
+  const result = await db.prepare(
+    `DELETE FROM announcement_drafts WHERE id = ? AND status != 'posting'`
+  ).bind(Number(id)).run();
+  return Number(result?.meta?.changes || 0) > 0;
 }
 
 export async function updateAnnouncementDraft(db, id, text, provider = null) {
@@ -1067,4 +1093,57 @@ export async function incrementGroupTranslationCount(db, chatId) {
   data.push(Date.now());
   if (data.length > 1000) data.splice(0, data.length - 1000);
   await setState(db, 0, key, JSON.stringify(data));
+}
+
+/**
+ * Atomically reserve one group-translation request against the existing
+ * Tehran-calendar minute/hour/day quotas. The conditional INSERT is a single
+ * SQLite write statement, so concurrent updates cannot overwrite one another
+ * as they did with JSON read-modify-write counters in bot_state.
+ */
+export async function reserveTranslationUsage(db, userId, chatId, windows = {}) {
+  const uid = Number(userId);
+  const cid = Number(chatId);
+  const now = Math.floor(Number(windows.now ?? Date.now()));
+  const minuteStart = Math.floor(Number(windows.minuteStart ?? now));
+  const hourStart = Math.floor(Number(windows.hourStart ?? now));
+  const dayStart = Math.floor(Number(windows.dayStart ?? now));
+  const userMinuteLimit = Math.max(1, Number(windows.userMinuteLimit) || 10);
+  const groupHourLimit = Math.max(1, Number(windows.groupHourLimit) || 50);
+  const userDayLimit = Math.max(1, Number(windows.userDayLimit) || 200);
+
+  const inserted = await db.prepare(
+    `INSERT INTO translation_usage_events (user_id, chat_id, created_at)
+     SELECT ?, ?, ?
+     WHERE (SELECT COUNT(*) FROM translation_usage_events
+            WHERE user_id = ? AND created_at >= ?) < ?
+       AND (SELECT COUNT(*) FROM translation_usage_events
+            WHERE chat_id = ? AND created_at >= ?) < ?
+       AND (SELECT COUNT(*) FROM translation_usage_events
+            WHERE user_id = ? AND created_at >= ?) < ?`
+  ).bind(
+    uid, cid, now,
+    uid, minuteStart, userMinuteLimit,
+    cid, hourStart, groupHourLimit,
+    uid, dayStart, userDayLimit,
+  ).run();
+
+  if (Number(inserted?.meta?.changes || 0) > 0) return { allowed: true, limit: null };
+
+  const counts = await db.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM translation_usage_events WHERE user_id = ? AND created_at >= ?) AS user_minute_count,
+       (SELECT COUNT(*) FROM translation_usage_events WHERE chat_id = ? AND created_at >= ?) AS group_hour_count,
+       (SELECT COUNT(*) FROM translation_usage_events WHERE user_id = ? AND created_at >= ?) AS user_day_count`
+  ).bind(uid, minuteStart, cid, hourStart, uid, dayStart).first();
+
+  const limit = Number(counts?.user_minute_count || 0) >= userMinuteLimit ? 'minute'
+    : Number(counts?.group_hour_count || 0) >= groupHourLimit ? 'hour'
+      : Number(counts?.user_day_count || 0) >= userDayLimit ? 'day' : 'unknown';
+  return { allowed: false, limit, counts };
+}
+
+export async function deleteOldTranslationUsageEvents(db, before) {
+  await db.prepare('DELETE FROM translation_usage_events WHERE created_at < ?')
+    .bind(Number(before)).run();
 }

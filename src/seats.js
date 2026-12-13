@@ -374,16 +374,21 @@ export async function broadcastTick(bot, env) {
   const users = await db.getUsersAfter(env.DB, job.last_user_id, BROADCAST_BATCH, adminIds(env));
   let sent = 0, failed = 0, last = job.last_user_id, rateLimited = false;
 
-  for (let i = 0; i < users.length && !rateLimited; i += 10) {
-    const chunk = users.slice(i, i + 10);
-    const results = await Promise.all(chunk.map(async (u) => {
-      try { await bot.api.sendMessage(u.user_id, job.text); return 'ok'; }
-      catch (e) { return e?.error_code === 429 ? 'rate' : 'fail'; }
-    }));
-    for (let k = 0; k < chunk.length; k++) {
-      if (results[k] === 'rate') { rateLimited = true; break; }
-      results[k] === 'ok' ? sent++ : failed++;
-      last = chunk[k].user_id;
+  // Keep delivery sequential. With Promise.all(), a 429 in the middle of a
+  // chunk could leave later recipients already delivered but beyond the saved
+  // cursor; the next cron tick would then send those messages twice.
+  for (const user of users) {
+    try {
+      await bot.api.sendMessage(user.user_id, job.text);
+      sent++;
+      last = user.user_id;
+    } catch (e) {
+      if (e?.error_code === 429) {
+        rateLimited = true;
+        break; // Retry this recipient on the next cron tick.
+      }
+      failed++;
+      last = user.user_id;
     }
   }
 
@@ -413,20 +418,21 @@ export async function groupBroadcastTick(bot, env) {
   const batch = chatIds.slice(start, start + GROUP_BROADCAST_BATCH);
   let sent = 0, failed = 0, nextIndex = start, rateLimited = false;
 
-  for (let i = 0; i < batch.length && !rateLimited; i += 10) {
-    const chunk = batch.slice(i, i + 10);
-    const results = await Promise.all(chunk.map(async chatId => {
-      try {
-        await bot.api.sendMessage(Number(chatId), job.text, { disable_web_page_preview: true });
-        return 'ok';
-      } catch (e) {
-        return e?.error_code === 429 ? 'rate' : 'fail';
+  // As with private broadcasts, a sequential cursor ensures that a 429 never
+  // causes already-delivered later groups to be retried on the next tick.
+  for (let i = 0; i < batch.length; i++) {
+    const chatId = batch[i];
+    try {
+      await bot.api.sendMessage(Number(chatId), job.text, { disable_web_page_preview: true });
+      sent++;
+      nextIndex = start + i + 1;
+    } catch (e) {
+      if (e?.error_code === 429) {
+        rateLimited = true;
+        break; // Retry this group on the next cron tick.
       }
-    }));
-    for (let k = 0; k < chunk.length; k++) {
-      if (results[k] === 'rate') { rateLimited = true; break; }
-      results[k] === 'ok' ? sent++ : failed++;
-      nextIndex = start + i + k + 1;
+      failed++;
+      nextIndex = start + i + 1;
     }
   }
 

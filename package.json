@@ -1,6 +1,6 @@
 {
   "name": "reportbot",
-  "version": "2.6.0",
+  "version": "2.7.2",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

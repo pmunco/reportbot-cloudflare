@@ -277,3 +277,16 @@ CREATE TABLE IF NOT EXISTS message_cleanup (
     UNIQUE (chat_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_message_cleanup_due ON message_cleanup(trigger, delete_at);
+
+-- ===== v2.7.2: atomic group-translation quota reservations =====
+CREATE TABLE IF NOT EXISTS translation_usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    source_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_translation_usage_user_time
+    ON translation_usage_events(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_translation_usage_chat_time
+    ON translation_usage_events(chat_id, created_at);

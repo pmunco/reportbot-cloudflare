@@ -6,7 +6,7 @@ const TABLES = [
   'reports', 'flags', 'excuses', 'settings',
   'bot_state', 'support_messages', 'broadcasts', 'group_broadcasts', 'deployment_notices', 'announcement_drafts',
   'report_drafts', 'dictionary_suggestions', 'quiz_questions', 'quiz_answers', 'themes',
-  'report_word_batches', 'ai_support_logs',
+  'report_word_batches', 'ai_support_logs', 'translation_usage_events',
 ];
 // transient conversation states inside bot_state
 const SKIP_STATE = /^(support_|reply_|bcast_|bcdraft_|group_bcast_|ann_edit_|ann_custom_|grpm_|last_|lock_|report_words_|daily_status_)/;

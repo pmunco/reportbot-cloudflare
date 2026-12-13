@@ -20,6 +20,10 @@ REM Check that Node.js and npm are installed and available in PATH.
 where node >nul 2>nul
 if errorlevel 1 goto :node_missing
 
+REM The regression suite uses node:sqlite, available in Node.js 22.13+.
+node -e "const [major, minor] = process.versions.node.split('.').map(Number); process.exit(major > 22 || (major === 22 && minor >= 13) ? 0 : 1)"
+if errorlevel 1 goto :node_version_old
+
 where npm >nul 2>nul
 if errorlevel 1 goto :npm_missing
 
@@ -73,6 +77,11 @@ goto :failed
 :node_missing
 echo ERROR: Node.js was not found.
 echo Install the Node.js LTS version, then run deploy.cmd again.
+goto :failed
+
+:node_version_old
+echo ERROR: Node.js 22.13 or newer is required for the regression test runner.
+echo Install a current Node.js LTS release, then run deploy.cmd again.
 goto :failed
 
 :npm_missing

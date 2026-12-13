@@ -1,4 +1,14 @@
-# ReportBot v2.6 — release drafts and chatbot conversation logging
+# Strenger Lehrer v2.7.2 — reliability fixes for broadcasts, translation and announcements
+
+## v2.7.2 changes
+
+- Broadcast delivery is sequential for both private users and groups. A Telegram 429 stops the current run without advancing past the rate-limited recipient, preventing successful later recipients from being resent on the next cron tick.
+- Group translation quota checks and increments are now one atomic conditional D1 insert. The existing 10/minute per-user, 50/hour per-group and 200/day per-user limits remain unchanged. Active v2.7 JSON counters are migrated once into the new table, old usage events are pruned daily, and the new table is part of SQL backups.
+- Announcement retention protects every `posting` row and retains the ten newest non-posting drafts. In-flight announcements also remain visible in the manager.
+- First-time group translation shows a localized privacy notice before source text is sent to an AI provider or added to the admin-visible interaction log. The user repeats `/translate` to continue.
+- Version metadata, README, lockfile and release notes are updated to `2.7.2`.
+
+The upgrade is additive: it creates `translation_usage_events` and its indexes. Existing users, reports, queues, settings, announcements and other D1 records are not dropped or recreated.
 
 ## Upgrade your existing Cloudflare deployment
 
@@ -15,7 +25,7 @@
 3. Existing Cloudflare secrets are not bundled. If they are already set on this Worker, keep them. If required, set `BOT_TOKEN`, `ADMIN_ID`, and `WEBHOOK_SECRET` using `npx wrangler secret put NAME`. Keep the Telegram webhook's secret token consistent with the Worker. Cloudflare Workers AI is now bound in `wrangler.toml`; a separate AI key is not needed for this provider, but inference depends on your Cloudflare account's access and limits.
 4. Optionally add an external provider, e.g. `npx wrangler secret put GROQ_API_KEY`. Other existing provider keys are supported: `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DAHL_API_KEY`, `TOKENROUTER_API_KEY`, `TOKENHARBOR_API_KEY`. Model overrides are `ANTHROPIC_MODEL`, `NVIDIA_MODEL`, `GEMINI_MODEL`, etc.; the native override is `CLOUDFLARE_MODEL`. These overrides take precedence over the new defaults. Known retired v2 overrides for NVIDIA and OpenRouter are automatically migrated in this version. Other overrides remain respected. In Cloudflare Workers → Settings → Variables and Secrets, use `NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, `OPENROUTER_MODEL=openrouter/free`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and `CLOUDFLARE_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast` if you want to set them explicitly.
 5. Send `/aitest` to the bot in private from an authorized admin account, or select **Admin panel → AI connection test**. This sends a harmless JSON prompt to each configured provider. Verified providers are listed first with ✅; all failed and unconfigured providers appear at the bottom with ❌. Check both JSON and text workflows manually after deployment.
-6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.6` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
+6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.7.2` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
 7. If old `AI_PROVIDER_ORDER` or `AI_FAQ_PROVIDER_ORDER` variables are set, those explicit lists still take precedence over the new defaults. The default report/translation order now starts with the verified Groq connection, then Cloudflare, followed by the optional providers. If you have an explicit old order configured, update it to `groq,cloudflare,anthropic,nvidia,gemini,openrouter` or remove the override. Only list providers you trust to process learner data. Unconfigured providers are skipped.
 
 ## Fixed
@@ -184,3 +194,14 @@ Official references: https://developers.cloudflare.com/workers-ai/configuration/
 - A one-time D1 state marker prevents old historical drafts from being recreated after they age out of the latest-ten window.
 - Announcement previews and channel posts now use the historical draft's version in the footer.
 - No D1 schema migration is required.
+
+
+## v2.7 — New announcement composer and group translation
+
+- Added a one-message custom announcement composer in Admin → Announcements. It saves the admin's text as a draft, converts supported Markdown/Telegram HTML to Telegram HTML, previews it, and publishes only after the admin presses Post.
+- Added a two-step `Delete from bot only` action. It removes the announcement draft row, refuses deletion while publishing, and never calls Telegram delete/edit APIs for the channel post.
+- New manual announcement drafts are kept in the same newest-first, maximum-10 draft list; the existing oldest-draft retention remains in effect.
+- Added group `/translate` for both reply-to-message and `/translate <word or phrase>` usage. Target language follows the user's selected bot language (with Telegram language fallback).
+- Added a one-tap `📚 /dictionary` inline button for terms up to 120 characters. It submits a full dictionary suggestion through the existing admin-approval flow and removes the button after successful submission.
+- Added group translation question/answer records to the existing downloadable chatbot log, including cached translations.
+- Historical deployment drafts preserve their original version footer when previewed or republished under a newer app version.

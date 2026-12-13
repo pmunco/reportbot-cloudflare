@@ -12,6 +12,24 @@ const WORD_PICK_TTL = 24 * 60 * 60;
 const escHtml = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 
+
+export function normalizeTranslationLanguage(userLanguage, telegramLanguage = 'en') {
+  const supported = new Set(['fa', 'en', 'de']);
+  const user = String(userLanguage || '').slice(0, 2).toLowerCase();
+  const telegram = String(telegramLanguage || '').slice(0, 2).toLowerCase();
+  return supported.has(user) ? user : (supported.has(telegram) ? telegram : 'en');
+}
+
+export function extractTranslationSource(message = {}, commandText = '') {
+  const replied = message.reply_to_message;
+  const source = replied?.text || replied?.caption || String(commandText || '');
+  return {
+    text: String(source || '').trim(),
+    messageId: Number(replied?.message_id || message.message_id || 0),
+    isReply: Boolean(replied),
+  };
+}
+
 export function normalizeWordSelectionInput(input) {
   const digits = '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩';
   const normalized = String(input || '').replace(/[۰-۹٠-٩]/g, ch => {
@@ -776,6 +794,30 @@ export function registerLearning(bot, env, helpers) {
     await sendWordSelectionPrompt(ctx, owner || { user_id: userId }, lang, draft);
   }
 
+  async function submitDictionarySuggestion(ctx, user, lang, word, questionText) {
+    const translation = await ai.translateWord(env, word);
+    try {
+      await db.addAiSupportLog(env.DB, {
+        user_id: ctx.from.id, username: user?.username || ctx.from.username || null,
+        first_name: user?.first_name || ctx.from.first_name || null, lang,
+        question: questionText || `/dictionary ${word}`,
+        answer: `Persian: ${translation.fa}\nEnglish: ${translation.en}\nGerman definition: ${translation.de}`,
+        provider: 'AI dictionary translation', feature: 'dictionary', created_at: nowSec(),
+      });
+    } catch (logError) { console.error('dictionary conversation log failed', logError?.message || logError); }
+    const id = await db.addDictionarySuggestion(env.DB, ctx.from.id, translation, nowSec());
+    const kb = new InlineKeyboard().text('✅ Approve', `a:dy:${id}`).text('❌ Reject', `a:dx:${id}`);
+    const suggesterName = user?.first_name || user?.username || ctx.from.first_name || ctx.from.username || `User ${ctx.from.id}`;
+    const adminText = `<b>📚 Dictionary suggestion #${id}</b>\n` +
+      `<b>${ai.toTelegramHtml(translation.word)}</b>\n\n🇮🇷 ${ai.toTelegramHtml(translation.fa)}\n🇬🇧 ${ai.toTelegramHtml(translation.en)}\n🇩🇪 ${ai.toTelegramHtml(translation.de)}\n\n` +
+      `Suggested by: <a href="tg://user?id=${Number(ctx.from.id)}">${escHtml(suggesterName)}</a> (ID <code>${Number(ctx.from.id)}</code>)`;
+    for (const adminId of (helpers.adminIds?.() || [])) {
+      try { await bot.api.sendMessage(adminId, adminText, { reply_markup: kb, parse_mode: 'HTML' }); }
+      catch (e) { console.error('dictionary admin notification failed', adminId, e?.description || e); }
+    }
+    return { id, translation };
+  }
+
   bot.command('dictionary', async (ctx) => {
     if (!ctx.from) return;
     const u = await db.upsertUser(env.DB, ctx.from.id, ctx.from.username || null, ctx.from.first_name || null)
@@ -787,26 +829,7 @@ export function registerLearning(bot, env, helpers) {
     if (word.length > 120) return sendTemporary ? sendTemporary(ctx, t(lang, 'dictionary_too_long'), {}, { trigger: 'next_action' }) : ctx.reply(t(lang, 'dictionary_too_long'));
     const loading = await ctx.reply(t(lang, 'dictionary_working'));
     try {
-      const translation = await ai.translateWord(env, word);
-      try {
-        await db.addAiSupportLog(env.DB, {
-          user_id: ctx.from.id, username: u?.username || ctx.from.username || null,
-          first_name: u?.first_name || ctx.from.first_name || null, lang,
-          question: `/dictionary ${word}`,
-          answer: `Persian: ${translation.fa}\nEnglish: ${translation.en}\nGerman definition: ${translation.de}`,
-          provider: 'AI dictionary translation', feature: 'dictionary', created_at: nowSec(),
-        });
-      } catch (logError) { console.error('dictionary conversation log failed', logError?.message || logError); }
-      const id = await db.addDictionarySuggestion(env.DB, ctx.from.id, translation, nowSec());
-      const kb = new InlineKeyboard().text('✅ Approve', `a:dy:${id}`).text('❌ Reject', `a:dx:${id}`);
-      const suggesterName = u?.first_name || u?.username || `User ${ctx.from.id}`;
-      const adminText = `<b>📚 Dictionary suggestion #${id}</b>\n` +
-        `<b>${ai.toTelegramHtml(translation.word)}</b>\n\n🇮🇷 ${ai.toTelegramHtml(translation.fa)}\n🇬🇧 ${ai.toTelegramHtml(translation.en)}\n🇩🇪 ${ai.toTelegramHtml(translation.de)}\n\n` +
-        `Suggested by: <a href="tg://user?id=${Number(ctx.from.id)}">${escHtml(suggesterName)}</a> (ID <code>${Number(ctx.from.id)}</code>)`;
-      for (const adminId of helpers.adminIds()) {
-        try { await bot.api.sendMessage(adminId, adminText, { reply_markup: kb, parse_mode: 'HTML' }); }
-        catch (e) { console.error('dictionary admin notification failed', adminId, e?.description || e); }
-      }
+      await submitDictionarySuggestion(ctx, u, lang, word, `/dictionary ${word}`);
       await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
       if (sendTemporary) return sendTemporary(ctx, t(lang, 'dictionary_sent'), {}, { delaySeconds: 30, trigger: 'timer' });
       return ctx.reply(t(lang, 'dictionary_sent'));
@@ -816,6 +839,128 @@ export function registerLearning(bot, env, helpers) {
       return sendTemporary ? sendTemporary(ctx, t(lang, 'ai_unavailable'), {}, { trigger: 'next_action' }) : ctx.reply(t(lang, 'ai_unavailable'));
     }
   });
+
+  // Group translation: reply with /translate, or use /translate <word or phrase>.
+  bot.command('translate', async (ctx) => {
+    if (!ctx.from) return;
+    if (!['group', 'supergroup'].includes(ctx.chat?.type)) {
+      const lang = normalizeTranslationLanguage(null, ctx.from.language_code);
+      return ctx.reply(t(lang, 'translate_group_only'));
+    }
+    const user = await db.upsertUser(env.DB, ctx.from.id, ctx.from.username || null, ctx.from.first_name || null)
+      .then(() => db.getUser(env.DB, ctx.from.id));
+    const lang = normalizeTranslationLanguage(user?.lang, ctx.from.language_code);
+    const source = extractTranslationSource(ctx.message, ctx.match);
+    if (!source.text) return ctx.reply(t(lang, 'translate_usage'));
+    if (source.text.length > 3000) return ctx.reply(t(lang, 'translate_too_long'));
+
+    // Disclose AI processing and admin-visible logging before the first source
+    // message is sent to a provider or stored in the interaction log.
+    const privacyNoticeKey = `group_translate_privacy_notice_${ctx.from.id}`;
+    if (await db.getState(env.DB, 0, privacyNoticeKey) !== '1') {
+      const notice = t(lang, 'translate_privacy_notice');
+      if (sendTemporary) {
+        await sendTemporary(ctx, notice, {}, { delaySeconds: 60, trigger: 'timer' });
+      } else {
+        await ctx.reply(notice);
+      }
+      await db.setState(env.DB, 0, privacyNoticeKey, '1');
+      return;
+    }
+
+    const targetLang = lang;
+    const langLabel = targetLang === 'fa' ? 'فارسی' : targetLang === 'de' ? 'Deutsch' : 'English';
+    const tehranNow = DateTime.now().setZone(logic.TEHRAN);
+    const tehranDayStart = tehranNow.startOf('day').toMillis();
+    const tehranHourStart = tehranNow.startOf('hour').toMillis();
+    const tehranMinuteStart = tehranNow.startOf('minute').toMillis();
+    let cached = await db.getTranslationRecord(env.DB, ctx.chat.id, source.messageId, targetLang);
+    let translation = cached?.translation || '';
+    let loading = null;
+
+    try {
+      if (!translation) {
+        const quota = await db.reserveTranslationUsage(env.DB, ctx.from.id, ctx.chat.id, {
+          now: tehranNow.toMillis(),
+          minuteStart: tehranMinuteStart,
+          hourStart: tehranHourStart,
+          dayStart: tehranDayStart,
+        });
+        if (!quota.allowed) {
+          const key = quota.limit === 'hour' ? 'translate_rate_limit_hour'
+            : quota.limit === 'day' ? 'translate_rate_limit_day' : 'translate_rate_limit_minute';
+          return ctx.reply(t(lang, key));
+        }
+
+        loading = await ctx.reply(t(lang, 'translate_working', { lang: langLabel }));
+        translation = await ai.translateMessage(env, source.text, targetLang);
+        await db.setTranslationRecord(env.DB, ctx.chat.id, source.messageId, targetLang, translation);
+      }
+
+      // Log each user interaction, including a cached answer, so the admin export
+      // represents the questions users actually asked and the answers they saw.
+      try {
+        await db.addAiSupportLog(env.DB, {
+          user_id: ctx.from.id, username: user?.username || ctx.from.username || null,
+          first_name: user?.first_name || ctx.from.first_name || null, lang,
+          question: `/translate ${source.text}`,
+          answer: translation, provider: cached ? 'cached translation' : 'AI translation',
+          feature: 'group_translation', created_at: nowSec(),
+        });
+      } catch (logError) { console.error('group translation log failed', logError?.message || logError); }
+
+      const title = lang === 'fa' ? '🌐 ترجمه به فارسی' : lang === 'de' ? '🌐 Übersetzung auf Deutsch' : '🌐 Translation to English';
+      const output = `<b>${title}</b>\n\n${ai.toTelegramHtml(String(translation).slice(0, 3600))}`;
+      const extra = { parse_mode: 'HTML', disable_web_page_preview: true };
+      if (source.text.length <= 120) {
+        const actionKey = `group_translate_dictionary_${ctx.chat.id}_${source.messageId}_${ctx.from.id}`;
+        await db.setState(env.DB, 0, actionKey, JSON.stringify({ word: source.text, created_at: nowSec(), lang }));
+        extra.reply_markup = new InlineKeyboard().text('📚 /dictionary', `gdict:${source.messageId}`);
+      }
+      if (source.isReply) extra.reply_to_message_id = source.messageId;
+      await ctx.reply(output, extra);
+    } catch (e) {
+      console.error('group translation failed', e?.message || e);
+      if (sendTemporary) return sendTemporary(ctx, t(lang, 'translate_failed'), {}, { trigger: 'next_action' });
+      return ctx.reply(t(lang, 'translate_failed'));
+    } finally {
+      if (loading) await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
+    }
+  });
+
+  // The button is scoped to the requester and the source message. It runs the
+  // same moderated /dictionary workflow without making the user type the word again.
+  bot.callbackQuery(/^gdict:(\d+)$/, async (ctx) => {
+    const sourceMessageId = Number(ctx.match[1]);
+    const userId = Number(ctx.from?.id || 0);
+    const key = `group_translate_dictionary_${ctx.chat.id}_${sourceMessageId}_${userId}`;
+    const raw = await db.getState(env.DB, 0, key);
+    if (!raw) {
+      return ctx.answerCallbackQuery({ text: 'This dictionary action has expired or belongs to another user.' }).catch(() => {});
+    }
+    let request = null;
+    try { request = JSON.parse(raw); } catch {}
+    if (!request?.word || nowSec() - Number(request.created_at || 0) > 30 * 60) {
+      await db.delState(env.DB, 0, key);
+      return ctx.answerCallbackQuery({ text: 'This dictionary action has expired. Translate the message again.' }).catch(() => {});
+    }
+    const user = await db.upsertUser(env.DB, userId, ctx.from.username || null, ctx.from.first_name || null)
+      .then(() => db.getUser(env.DB, userId));
+    const lang = normalizeTranslationLanguage(user?.lang || request.lang, ctx.from.language_code);
+    await ctx.answerCallbackQuery({ text: 'Adding this word to dictionary suggestions…' }).catch(() => {});
+    try {
+      await submitDictionarySuggestion(ctx, user, lang, request.word, `/translate ${request.word} → /dictionary`);
+      await db.delState(env.DB, 0, key);
+      await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      if (sendTemporary) await sendTemporary(ctx, t(lang, 'dictionary_sent'), {}, { delaySeconds: 30, trigger: 'timer' });
+      else await ctx.reply(t(lang, 'dictionary_sent'));
+    } catch (e) {
+      console.error('group translation dictionary submission failed', e?.message || e);
+      if (sendTemporary) await sendTemporary(ctx, t(lang, 'ai_unavailable'), {}, { trigger: 'next_action' });
+      else await ctx.reply(t(lang, 'ai_unavailable'));
+    }
+  });
+
 
   // Called from the main private text handler before ordinary menu fallback.
   async function handleText(ctx, user, lang, text) {

@@ -1,46 +1,58 @@
-ReportBot v2.6 — Test Results
+Strenger Lehrer v2.7.2 — Test Results
 
 Runtime: Node.js v22.16.0
-Regression tests: 73 passed, 0 failed
+Regression tests: 83 passed, 0 failed
 JavaScript syntax checks: 16 passed, 0 failed
-Module import smoke test: passed (index, private, learning, seats, status)
+Module import smoke test: 9 modules passed
 
-Tests use mocked AI/Telegram provider responses and a local SQLite/D1-compatible adapter.
-Temporary test-only dependency stubs are used only where needed for isolated tests; they are not
-included in the release ZIP. `npm ci` installs the actual packages from package-lock.json.
+The regression suite uses a local SQLite/D1-compatible adapter and mocked AI/Telegram responses. The grammy and luxon packages were represented by temporary test-only stubs in this verification environment because `npm ci` did not complete before the environment timeout. Those stubs are not included in the release ZIP. A clean `npm ci` with network access is still required on the deployment machine before deployment.
 
-New v2.6 coverage:
-- Every Worker Version Metadata ID creates one versioned Persian release draft.
-- Each configured admin receives one private reminder with a direct review-draft callback.
-- Repeated cron ticks do not duplicate the admin reminder for the same Worker version.
-- Channel announcement footer includes the current semantic version and replaces an old footer.
-- Existing D1 databases gain the `ai_support_logs.feature` column additively; old records default to `ai_support`.
-- Downloadable AI conversation records distinguish AI Support, report revisions/follow-ups, report translation retries, dictionary translations and report vocabulary translations.
-- Admin CSV export includes feature, timestamp, user identity, language, provider, question/message and answer/response.
-- Report and dictionary flows disclose relevant AI logging to users.
-- Admin panel row order, Settings routing and combined Groups & Backup view.
-- Admin AI Support access, Help-only Contact Admin button and no temporary Thinking message.
-- Telegram HTML formatting without Markdown asterisks, public-context filtering and admin-feature refusals.
-- Public-only channel release notes, invitation-message cleanup and private-menu reopening.
-- Two missing Persian v2.1 public-facing announcement drafts are seeded once; historical posts use their own version footers.
-- The announcement manager retains only the latest ten drafts and permanently removes older entries without recreating them on every menu open.
-- Official Strenger Lehrer brand is used in bot prompts, release drafts and admin deployment reminders; incorrect Persian transliteration is absent.
+New v2.7.2 coverage:
+- Private-user broadcasts stop at the first Telegram 429 and resume at the same recipient without resending successful later recipients.
+- Group broadcasts stop at the first Telegram 429 and resume at the same group without resending successful later groups.
+- Concurrent group-translation quota reservations are atomic: 20 simultaneous requests for one user produce exactly 10 accepted reservations under the 10/minute limit.
+- Active v2.7 user/group JSON counters migrate into the new event table once, retain current quota usage and do not duplicate on subsequent schema initialization.
+- Translation quota events are present in generated SQL backups and restore statements.
+- Group-hour and user-day translation limits are independently enforced.
+- An announcement marked `posting` survives retention even when more than ten newer drafts are created; the in-flight announcement remains visible in the manager.
+- First-time group translation shows the localized privacy notice before calling the AI provider; repeating `/translate` proceeds and logs the interaction.
+- Deployment notices, release drafts, and announcement footers use semantic version 2.7.2.
+
+Previously verified v2.7 coverage retained:
+- Admins can create custom announcement drafts from the Announcements manager, review them, edit them and publish them as the bot.
+- Draft deletion removes only the announcement_drafts row; it does not call Telegram delete/edit APIs for an already-published channel message.
+- Drafts currently being published cannot be deleted.
+- The newest ten non-publishing drafts remain visible; newly created drafts replace the oldest non-publishing draft when the list is full.
+- Manual announcements are sanitized into Telegram HTML and preserve the admin-authored text instead of applying the AI-generated public-content filter.
+- Group `/translate` accepts a reply to a text/caption message or a word/phrase after the command.
+- Group translations use the user's selected language, with a Telegram language fallback.
+- Short terms (120 characters or fewer) show a one-tap `/dictionary` button; the callback is scoped to the requester and source message.
+- Dictionary button submissions use the existing admin-approval workflow; the button is removed after successful submission.
+- Group translation question/answer interactions, including cached answers, are included in the downloadable chatbot logs.
+- Historical deployment drafts preserve their original version footer when previewed under a newer app version.
+
+Previously verified v2.6 coverage retained:
+- Worker version deployment notices and admin review reminders for release drafts.
+- Channel announcement version footers and public-only release-note generation.
+- Additive D1 migrations and downloadable AI conversation logs.
+- Admin panel, Settings, Help, Telegram HTML formatting, public-context filtering and invite cleanup.
+- Persian historical announcement drafts, latest-ten retention and existing announcement editing/publishing.
 
 Previously verified v2.5.1 coverage retained:
-- Dictionary checklist buttons, Select all/Deselect all, custom phrases and strict five-item limit.
+- Dictionary checklist buttons, Select all/Deselect all, custom phrases and strict five-item report-word limit.
 - Temporary message cleanup, command deletion, reminder cleanup and deployment notice cleanup.
 - Pinned daily-status notification cleanup while preserving the actual pinned status.
-- Original report, revised report and translation preservation; review-summary cleanup after publication.
+- Original report, revised report and translation preservation.
 - Backup rotation, broadcast cleanup, group broadcast and everyone broadcast exclusion.
 - AI provider failover, diagnostics, report revision and translation.
 - Group/member queue visibility and Settings navigation.
 - Main menu, bilingual channel onboarding and today's theme in report start.
 - Clickable report attribution, daily pinned status refresh, excuses and invalidation.
 - Grouped dictionary submissions, admin review, vocabulary quizzes and AI Support Q&A logging/export.
-- Additive D1 schema migrations, member display names, backup coverage and deployment notices.
 
 Not verified:
-- Live Cloudflare deployment or remote D1 migration.
+- A clean full dependency installation (`npm ci`) in this environment; the install attempt timed out.
+- Live Cloudflare deployment or remote D1 operation.
 - Actual Telegram bot permissions and client-specific button rendering.
-- Live AI credentials, provider availability, and real Telegram document delivery.
-- The first scheduled minute after deployment in the production Worker; verify the admin reminder arrives.
+- Live AI credentials, provider availability, and real Telegram channel/document delivery.
+- End-to-end behavior against the production Telegram bot; verify `/translate`, its first-use privacy notice, `/dictionary`, and broadcast delivery in a test group after deployment.

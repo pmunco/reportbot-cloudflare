@@ -12,8 +12,11 @@ import { APP_VERSION, RELEASE_NOTES, announcementVersion, withVersionFooter } fr
 import { buildDailyStatusText, refreshDailyStatus } from '../src/status.js';
 import {
   normalizeWordSelectionInput, toggleSuggestedWord, toggleAllSuggestedWords, addCustomReportWords,
+  normalizeTranslationLanguage, extractTranslationSource, registerLearning,
 } from '../src/learning.js';
 import { cleanupChatMessages, cleanupDueMessages } from '../src/message-cleanup.js';
+import { t } from '../src/i18n.js';
+import { buildBackupSql } from '../src/backup.js';
 
 const openAI = text => Response.json({ choices: [{ message: { content: text } }] });
 const mockFetch = async (fn, body) => {
@@ -91,6 +94,98 @@ test('fresh D1 schema, existing schema migration, draft persistence and FAQ/hist
 });
 test('translation records are isolated by chat and expire after 24 hours',async()=>{
   const D=sqliteD1();try{await ensureSchema(D);await db.setTranslationRecord(D,1,7,'en','one');await db.setTranslationRecord(D,2,7,'en','two');assert.equal((await db.getTranslationRecord(D,1,7,'en')).translation,'one');assert.equal((await db.getTranslationRecord(D,2,7,'en')).translation,'two');await db.setState(D,0,'translation_1_7_en',JSON.stringify({translation:'old',created_at:Date.now()-86400001}));assert.equal(await db.getTranslationRecord(D,1,7,'en'),null);}finally{D.close();}
+});
+
+test('translation quota reservations are atomic under concurrent requests', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const now = Date.now();
+    const windows = {
+      now,
+      minuteStart: now - 60_000,
+      hourStart: now - 3_600_000,
+      dayStart: now - 86_400_000,
+    };
+    const results = await Promise.all(Array.from({ length: 20 }, () =>
+      db.reserveTranslationUsage(D, 77, -10077, windows)));
+    assert.equal(results.filter(x => x.allowed).length, 10);
+    assert.equal(results.filter(x => !x.allowed && x.limit === 'minute').length, 10);
+    const stored = await D.prepare('SELECT COUNT(*) AS count FROM translation_usage_events').first();
+    assert.equal(stored.count, 10);
+
+    // The group-hour limit is independent of the per-user minute window.
+    await D.prepare('DELETE FROM translation_usage_events').run();
+    await D.prepare(
+      'INSERT INTO translation_usage_events (user_id, chat_id, created_at) VALUES (?, ?, ?)'
+    ).bind(1, -200, now - 10 * 60_000).run();
+    for (let i = 0; i < 49; i++) {
+      await D.prepare(
+        'INSERT INTO translation_usage_events (user_id, chat_id, created_at) VALUES (?, ?, ?)'
+      ).bind(i + 2, -200, now - 10 * 60_000).run();
+    }
+    const groupLimited = await db.reserveTranslationUsage(D, 900, -200, windows);
+    assert.equal(groupLimited.allowed, false);
+    assert.equal(groupLimited.limit, 'hour');
+
+    // The per-user daily limit still applies when the minute/hour windows are clear.
+    await D.prepare('DELETE FROM translation_usage_events').run();
+    for (let i = 0; i < 200; i++) {
+      await D.prepare(
+        'INSERT INTO translation_usage_events (user_id, chat_id, created_at) VALUES (?, ?, ?)'
+      ).bind(901, -300 - i, now - 2 * 60 * 60_000).run();
+    }
+    const dayLimited = await db.reserveTranslationUsage(D, 901, -999, windows);
+    assert.equal(dayLimited.allowed, false);
+    assert.equal(dayLimited.limit, 'day');
+  } finally { D.close(); }
+});
+
+test('v2.7 JSON translation counters migrate into the atomic quota table without duplication', async () => {
+  const D = sqliteD1();
+  try {
+    const now = Date.now();
+    await D.prepare(
+      'CREATE TABLE bot_state (chat_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY (chat_id, key))'
+    ).run();
+    await D.prepare('INSERT INTO bot_state (chat_id, key, value) VALUES (0, ?, ?)')
+      .bind('translation_count_77', JSON.stringify(Array.from({ length: 10 }, (_, i) => now - i * 1000))).run();
+    await D.prepare('INSERT INTO bot_state (chat_id, key, value) VALUES (0, ?, ?)')
+      .bind('translation_count_group_-10077', JSON.stringify(Array.from({ length: 50 }, (_, i) => now - i * 1000))).run();
+
+    await ensureSchema(D);
+    let rows = await D.prepare('SELECT COUNT(*) AS count FROM translation_usage_events').first();
+    assert.equal(rows.count, 60);
+    await ensureSchema({ ...D });
+    rows = await D.prepare('SELECT COUNT(*) AS count FROM translation_usage_events').first();
+    assert.equal(rows.count, 60, 'the legacy migration marker and source keys prevent duplicate imports');
+
+    const windows = {
+      now,
+      minuteStart: now - 60_000,
+      hourStart: now - 3_600_000,
+      dayStart: now - 86_400_000,
+    };
+    const userLimited = await db.reserveTranslationUsage(D, 77, -10077, windows);
+    assert.equal(userLimited.limit, 'minute');
+    const groupLimited = await db.reserveTranslationUsage(D, 88, -10077, windows);
+    assert.equal(groupLimited.limit, 'hour');
+  } finally { D.close(); }
+});
+
+test('translation quota events are included in database backups', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.reserveTranslationUsage(D, 12, -1200, {
+      now: Date.now(), minuteStart: Date.now() - 60_000,
+      hourStart: Date.now() - 3_600_000, dayStart: Date.now() - 86_400_000,
+    });
+    const backup = await buildBackupSql(D);
+    assert.equal(backup.counts.translation_usage_events, 1);
+    assert.match(backup.sql, /DELETE FROM translation_usage_events;/);
+    assert.match(backup.sql, /INSERT INTO translation_usage_events/);
+  } finally { D.close(); }
 });
 test('connection diagnostics reports configured and skipped providers without exposing keys',async()=>{
   const result=await ai.checkProviders({AI:{run:async()=>({response:{ok:true}})}});const cloudflare=result.findIndex(x=>x.startsWith('✅ cloudflare:'));const groq=result.findIndex(x=>x.startsWith('❌ groq:'));assert.ok(cloudflare>=0);assert.ok(groq>cloudflare);assert.ok(result[0].startsWith('✅ WORKING'));assert.ok(result.some(x=>x.startsWith('❌ NOT WORKING')));
@@ -302,6 +397,82 @@ test('v2.3 database supports capped announcement drafts, group broadcasts and de
   } finally { D.close(); }
 });
 
+test('announcement retention never removes a draft while it is being published', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const posting = await db.createAnnouncementDraft(D, {
+      slug: 'old-posting-draft', title: 'Currently publishing', text: 'Keep me', provider: 'test',
+    });
+    assert.equal(await db.markAnnouncementPosting(D, posting.id), true);
+
+    for (let i = 1; i <= 11; i++) {
+      await db.createAnnouncementDraft(D, {
+        slug: `new-draft-${i}`, title: `New draft ${i}`, text: `Text ${i}`, provider: 'test',
+      });
+    }
+
+    assert.ok(await db.getAnnouncementDraft(D, posting.id), 'the in-flight posting row must survive retention');
+    const visible = await db.listAnnouncementDrafts(D, 10);
+    assert.equal(visible.length, 11, 'the ten newest non-posting rows plus all in-flight rows are visible');
+    assert.equal(visible.find(x => x.id === posting.id)?.status, 'posting');
+    const oldestNonPosting = await D.prepare(
+      "SELECT id FROM announcement_drafts WHERE slug = 'new-draft-1'"
+    ).first();
+    assert.equal(oldestNonPosting, null, 'the oldest non-posting row is pruned once the ten-row window is exceeded');
+  } finally { D.close(); }
+});
+
+test('v2.7 historical v2.2 help draft is relabeled without changing its channel message', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const draft = await db.createAnnouncementDraft(D, {
+      slug: 'v2.1-help-updates', title: '🧭 v2.1 · راهنما',
+      text: '<b>🧭 v2.1 | دسترسی آسان‌تر به راهنما و پشتیبانی</b>', provider: 'template',
+    });
+    await db.markAnnouncementPosted(D, draft.id, 12345);
+    assert.equal(await db.relabelAnnouncementDraft(D, draft.id, '🧭 v2.2 · راهنما', '<b>🧭 v2.2 | دسترسی آسان‌تر به راهنما و پشتیبانی</b>'), true);
+    const updated = await db.getAnnouncementDraft(D, draft.id);
+    assert.equal(updated.title, '🧭 v2.2 · راهنما');
+    assert.equal(updated.status, 'posted');
+    assert.equal(updated.channel_message_id, 12345);
+  } finally { D.close(); }
+  const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(source, /announcement_v22_help_label_migrated/);
+  assert.match(source, /db\.relabelAnnouncementDraft/);
+});
+
+test('v2.7 announcement drafts can be deleted from the bot without deleting a channel post', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const draft = await db.createAnnouncementDraft(D, {
+      slug: 'manual-99-test', title: 'My own announcement', text: '<b>Hello</b>', provider: 'manual',
+    });
+    await db.markAnnouncementPosted(D, draft.id, 98765);
+    const posted = await db.getAnnouncementDraft(D, draft.id);
+    assert.equal(posted.channel_message_id, 98765);
+    assert.equal(await db.deleteAnnouncementDraft(D, draft.id), true);
+    assert.equal(await db.getAnnouncementDraft(D, draft.id), null);
+
+    const posting = await db.createAnnouncementDraft(D, {
+      slug: 'manual-99-posting', title: 'Publishing', text: 'Wait', provider: 'manual',
+    });
+    await db.markAnnouncementPosting(D, posting.id);
+    assert.equal(await db.deleteAnnouncementDraft(D, posting.id), false);
+    assert.ok(await db.getAnnouncementDraft(D, posting.id), 'a draft cannot be removed while it is publishing');
+  } finally { D.close(); }
+
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(privateSource, /a:anndelconfirm/);
+  assert.match(privateSource, /db\.deleteAnnouncementDraft\(env\.DB, draftId\)/);
+  assert.match(privateSource, /It will NOT delete or edit any message already published/);
+  assert.match(privateSource, /a:annnew/);
+  assert.match(privateSource, /slug: `manual-/);
+  assert.doesNotMatch(privateSource, /deleteMessage\(ANNOUNCE_CHANNEL/);
+});
+
 test('everyone broadcast excludes every configured admin from recipient count and delivery', async () => {
   const D = sqliteD1();
   try {
@@ -314,6 +485,73 @@ test('everyone broadcast excludes every configured admin from recipient count an
     const bot = { api: { sendMessage: async (chatId, text) => { delivered.push({ chatId, text }); return {}; } } };
     await seats.deliveryTick(bot, { DB: D, ADMIN_ID: '99' });
     assert.deepEqual(delivered.filter(x => x.text === 'everyone hello').map(x => x.chatId), [10, 20]);
+  } finally { D.close(); }
+});
+
+test('private broadcast resumes at the rate-limited recipient without duplicating later deliveries', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    for (const id of [11, 22, 33]) await db.upsertUser(D, id, null, `User ${id}`);
+    const jobId = await db.createBroadcast(D, 'one announcement', null, 3);
+    const calls = [];
+    let rateLimitOnce = true;
+    const bot = { api: { sendMessage: async (id, text) => {
+      if (text !== 'one announcement') return {};
+      calls.push(id);
+      if (id === 22 && rateLimitOnce) {
+        rateLimitOnce = false;
+        throw { error_code: 429, parameters: { retry_after: 1 } };
+      }
+      return {};
+    } } };
+
+    await seats.broadcastTick(bot, { DB: D });
+    let job = await db.getBroadcast(D, jobId);
+    assert.equal(job.last_user_id, 11);
+    assert.equal(job.sent, 1);
+    assert.equal(job.failed, 0);
+    assert.deepEqual(calls, [11, 22]);
+
+    await seats.broadcastTick(bot, { DB: D });
+    job = await db.getBroadcast(D, jobId);
+    assert.equal(job.status, 'done');
+    assert.equal(job.sent, 3);
+    assert.equal(job.failed, 0);
+    assert.deepEqual(calls, [11, 22, 22, 33]);
+  } finally { D.close(); }
+});
+
+test('group broadcast resumes at the rate-limited group without duplicating later deliveries', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const jobId = await db.createGroupBroadcast(D, 'group notice', [-1001, -1002, -1003], null, 3);
+    const calls = [];
+    let rateLimitOnce = true;
+    const bot = { api: { sendMessage: async (id, text) => {
+      if (text !== 'group notice') return {};
+      calls.push(id);
+      if (id === -1002 && rateLimitOnce) {
+        rateLimitOnce = false;
+        throw { error_code: 429, parameters: { retry_after: 1 } };
+      }
+      return {};
+    } } };
+
+    await seats.groupBroadcastTick(bot, { DB: D });
+    let job = await db.getGroupBroadcast(D, jobId);
+    assert.equal(job.last_index, 1);
+    assert.equal(job.sent, 1);
+    assert.equal(job.failed, 0);
+    assert.deepEqual(calls, [-1001, -1002]);
+
+    await seats.groupBroadcastTick(bot, { DB: D });
+    job = await db.getGroupBroadcast(D, jobId);
+    assert.equal(job.status, 'done');
+    assert.equal(job.sent, 3);
+    assert.equal(job.failed, 0);
+    assert.deepEqual(calls, [-1001, -1002, -1002, -1003]);
   } finally { D.close(); }
 });
 
@@ -344,10 +582,10 @@ test('each Worker version queues a one-time deployment notice in each user langu
     const env = { DB: D, CF_VERSION_METADATA: { id: 'version-2026-12-12' } };
     await seats.deliveryTick(bot, env);
     assert.deepEqual(delivered.map(x => x.chatId), [11, 22, 33]);
-    assert.match(delivered[0].text, /ربات به نسخه v2\.6 به‌روزرسانی شد/);
+    assert.match(delivered[0].text, /ربات به نسخه v2\.7\.2 به‌روزرسانی شد/);
     assert.match(delivered[0].text, /\/start/);
-    assert.match(delivered[1].text, /bot has been updated to v2\.6/);
-    assert.match(delivered[2].text, /Bot wurde auf v2\.6 aktualisiert/);
+    assert.match(delivered[1].text, /bot has been updated to v2\.7\.2/);
+    assert.match(delivered[2].text, /Bot wurde auf v2\.7\.2 aktualisiert/);
     const notice = await db.getDeploymentNotice(D, 'version-2026-12-12');
     assert.equal(notice.status, 'done');
     // A second cron tick for the same Worker version must not send duplicate notices.
@@ -356,7 +594,7 @@ test('each Worker version queues a one-time deployment notice in each user langu
   } finally { D.close(); }
 });
 
-test('v2.6 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
+test('v2.7 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
   const D = sqliteD1();
   try {
     await ensureSchema(D);
@@ -365,19 +603,19 @@ test('v2.6 release metadata creates a versioned draft and one admin review remin
       delivered.push({ chatId, text, extra });
       return { message_id: 7000 + delivered.length };
     } } };
-    const env = { DB: D, ADMIN_ID: '99', CF_VERSION_METADATA: { id: 'worker-version-v2-6' } };
+    const env = { DB: D, ADMIN_ID: '99', CF_VERSION_METADATA: { id: 'worker-version-v2-7' } };
     await seats.deliveryTick(bot, env);
     const reminder = delivered.find(x => x.chatId === 99);
     assert.ok(reminder, 'admin receives a private release reminder');
-    assert.match(reminder.text, /Strenger Lehrer v2\.6 deployed/);
+    assert.match(reminder.text, /Strenger Lehrer v2\.7\.2 deployed/);
     assert.match(reminder.text, /not been published automatically/);
     const drafts = await db.listAnnouncementDrafts(D, 10);
-    const draft = drafts.find(x => x.slug === 'release-worker-version-v2-6');
+    const draft = drafts.find(x => x.slug === 'release-worker-version-v2-7');
     assert.ok(draft, 'deployment creates an editable release draft');
-    assert.match(draft.title, /v2\.6/);
-    assert.match(draft.text, /نسخه ربات: v2\.6/);
+    assert.match(draft.title, /v2\.7\.2/);
+    assert.match(draft.text, /نسخه ربات: v2\.7\.2/);
     assert.match(draft.text, /Strenger Lehrer/);
-    assert.match(draft.text, /انتخاب واژگان پیشنهادی/);
+    assert.match(draft.text, /دستور \/translate/);
     assert.doesNotMatch(draft.text, /پنل ادمین|گزارش مکالمات|CSV|بکاپ|لاگ مدیریتی/i);
     const button = reminder.extra.reply_markup.inline_keyboard[0][0];
     assert.equal(button.callback_data, `a:annopen:${draft.id}`);
@@ -386,13 +624,13 @@ test('v2.6 release metadata creates a versioned draft and one admin review remin
   } finally { D.close(); }
 });
 
-test('v2.6 channel announcement footer always stamps the current version without duplicating old footer', () => {
-  const first = withVersionFooter('<b>سلام!</b>', '2.6');
-  assert.match(first, /نسخه ربات: v2\.6/);
-  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.6');
+test('v2.7.2 channel announcement footer always stamps the current version without duplicating old footer', () => {
+  const first = withVersionFooter('<b>سلام!</b>', '2.7.2');
+  assert.match(first, /نسخه ربات: v2\.7\.2/);
+  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.7.2');
   assert.equal((second.match(/نسخه ربات:/g) || []).length, 1);
-  assert.match(second, /نسخه ربات: v2\.6/);
-  assert.equal(APP_VERSION, '2.6');
+  assert.match(second, /نسخه ربات: v2\.7\.2/);
+  assert.equal(APP_VERSION, '2.7.2');
 });
 
 test('v2.6 AI conversation logs distinguish AI Support, report revisions and dictionary exchanges', async () => {
@@ -445,12 +683,12 @@ test('v2.6 report revisions and dictionary translations are included in the down
 
 test('v2.6 announcement preview and publishing both apply the version footer', async () => {
   const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
-  assert.match(source, /const channelText = withVersionFooter\(publicAnnouncementBody\(draft\.text\), announcementVersion\(draft\)\)/);
-  assert.match(source, /const publicBody = publicAnnouncementBody\(draft\.text\)/);
+  assert.match(source, /const channelText = withVersionFooter\(announcementBody\(draft\), announcementVersion\(draft\)\)/);
+  assert.match(source, /const publicBody = announcementBody\(draft\)/);
   assert.match(source, /if \(!publicBody\)/);
   assert.match(source, /ai\.postToChannel\(bot, env, channelText\)/);
   assert.match(source, /editMessageText\(ANNOUNCE_CHANNEL, draft\.channel_message_id, html/);
-  assert.match(source, /leftRelease !== rightRelease/);
+  assert.match(source, /✍️ Write a new announcement/);
 });
 
 test('main menu source no longer registers the AI prompt or initial-post action', async () => {
@@ -634,6 +872,94 @@ test('AI Support logs are exported through an admin-only CSV action', async () =
   assert.match(source, /new InputFile\(bytes,/);
 });
 
+
+test('v2.7 group translation accepts replies and inline word/phrase arguments in the user language', async () => {
+  assert.deepEqual(extractTranslationSource({ message_id: 50, reply_to_message: { message_id: 44, text: 'Guten Morgen' } }, ''), {
+    text: 'Guten Morgen', messageId: 44, isReply: true,
+  });
+  assert.deepEqual(extractTranslationSource({ message_id: 51 }, '  die Entscheidung  '), {
+    text: 'die Entscheidung', messageId: 51, isReply: false,
+  });
+  assert.deepEqual(extractTranslationSource({ message_id: 52, reply_to_message: { message_id: 45, caption: 'Ein Bild' } }, ''), {
+    text: 'Ein Bild', messageId: 45, isReply: true,
+  });
+  assert.equal(normalizeTranslationLanguage('fa', 'de'), 'fa');
+  assert.equal(normalizeTranslationLanguage('de', 'en'), 'de');
+  assert.equal(normalizeTranslationLanguage(null, 'fa-IR'), 'fa');
+  assert.equal(normalizeTranslationLanguage('unsupported', 'xx'), 'en');
+
+  const source = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  assert.match(source, /bot\.command\('translate'/);
+  assert.match(source, /ai\.translateMessage\(env, source\.text, targetLang\)/);
+  assert.match(source, /feature: 'group_translation'/);
+  assert.match(source, /📚 \/dictionary/);
+  assert.match(source, /bot\.callbackQuery\(\/\^gdict:/);
+  assert.match(source, /submitDictionarySuggestion\(ctx, user, lang, request\.word/);
+  assert.match(source, /source\.text\.length <= 120/);
+});
+
+test('group translation discloses AI processing and admin-visible logs before first use', async () => {
+  for (const lang of ['en', 'de', 'fa']) {
+    const notice = t(lang, 'translate_privacy_notice');
+    assert.match(notice, /AI|KI|هوش مصنوعی/i);
+    assert.match(notice, /admin|Admin|ادمین/i);
+    assert.match(notice, /\/translate/);
+  }
+
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    let aiCalls = 0;
+    let nextMessageId = 700;
+    const replies = [];
+    const commands = new Map();
+    const bot = {
+      command: (name, handler) => commands.set(name, handler),
+      callbackQuery: () => {},
+      api: { deleteMessage: async () => true },
+    };
+    const env = {
+      DB: D,
+      AI_PROVIDER_ORDER: 'cloudflare',
+      AI: { run: async () => {
+        aiCalls++;
+        return { response: { translation: 'Good morning' } };
+      } },
+    };
+    const helpers = {
+      gate: async () => null,
+      show: async () => {},
+      showMenu: async () => {},
+      isAdmin: () => false,
+      refreshDailyStatus: async () => {},
+      scheduleDelete: async () => {},
+      sendTemporary: async (ctx, text, extra) => ctx.reply(text, extra),
+      adminIds: () => [],
+    };
+    registerLearning(bot, env, helpers);
+    const ctx = {
+      from: { id: 7001, username: 'learner', first_name: 'Learner', language_code: 'en' },
+      chat: { id: -1007001, type: 'supergroup' },
+      message: { message_id: 700, text: '/translate Guten Morgen' },
+      match: 'Guten Morgen',
+      reply: async (text, extra) => {
+        replies.push({ text, extra });
+        return { message_id: ++nextMessageId };
+      },
+      api: { deleteMessage: async () => true },
+    };
+
+    await commands.get('translate')(ctx);
+    assert.equal(aiCalls, 0, 'the first command must disclose privacy before sending source text to AI');
+    assert.match(replies[0].text, /configured AI provider/i);
+    assert.equal(await db.getState(D, 0, 'group_translate_privacy_notice_7001'), '1');
+
+    await commands.get('translate')(ctx);
+    assert.equal(aiCalls, 1);
+    assert.ok(replies.some(x => String(x.text).includes('Good morning')));
+    assert.equal(await db.countAiSupportLogs(D), 1);
+  } finally { D.close(); }
+});
 
 test('word-selection parser accepts Persian and Arabic digits and separators', () => {
   assert.deepEqual(normalizeWordSelectionInput('۱،۳'), ['1', '3']);
@@ -911,7 +1237,7 @@ test('v2.6 official Strenger Lehrer brand is used in bot prompts and release dra
   }
   assert.match(ai, /Strenger Lehrer/);
   assert.match(seatsSource, /Strenger Lehrer \$\{versionLabel\} deployed/);
-  assert.match(release, /APP_VERSION = '2\.6'/);
+  assert.match(release, /APP_VERSION = '2\.7\.2'/);
 });
 
 
@@ -985,8 +1311,8 @@ test('v2.6 AI Support filters admin-only context and refuses admin-feature quest
 });
 
 test('v2.6 channel release notes are limited to user-facing features', async () => {
-  assert.ok(RELEASE_NOTES.includes('انتخاب واژگان پیشنهادی'));
-  assert.ok(RELEASE_NOTES.includes('گزارش اولیه'));
+  assert.ok(RELEASE_NOTES.includes('/translate'));
+  assert.ok(RELEASE_NOTES.includes('/dictionary'));
   assert.doesNotMatch(RELEASE_NOTES, /پنل ادمین|ارسال همگانی|بکاپ|گزارش مکالمات|CSV|کلید API|Groq|Cloudflare/i);
   assert.match(ai.toTelegramHtml('**Update**\n* simpler chat'), /<b>Update<\/b>/);
   const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
@@ -1053,22 +1379,23 @@ test('v2.6 announcement drafts include the missing public-facing Persian v2.1 hi
   }
 });
 
-test('historical announcement drafts receive their own version footer, not current v2.6', () => {
+test('historical announcement drafts retain their own version footer, not current v2.7', () => {
   assert.equal(announcementVersion({ slug: 'changelog-v1' }), '1.1–1.8');
   assert.equal(announcementVersion({ slug: 'v2-intro' }), '2.0–2.1');
   assert.equal(announcementVersion({ slug: 'v2.1-ai-reporting' }), '2.1');
-  assert.equal(announcementVersion({ slug: 'v2.1-help-updates' }), '2.1');
+  assert.equal(announcementVersion({ slug: 'v2.1-help-updates' }), '2.2');
   assert.equal(announcementVersion({ slug: 'v2.3' }), '2.3');
   assert.equal(announcementVersion({ slug: 'release-worker-v2-6' }), '2.6');
+  assert.equal(announcementVersion({ slug: 'release-worker-v2-7' }), '2.7');
   assert.match(withVersionFooter('تغییرات نسخه ۲.۱', announcementVersion({ slug: 'v2.1-ai-reporting' })), /نسخه ربات: v2\.1/);
   assert.match(withVersionFooter('تغییرات نسخه ۲.۳', announcementVersion({ slug: 'v2.3' })), /نسخه ربات: v2\.3/);
 });
 
 test('announcement preview and publish both use the draft historical version', async () => {
   const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
-  assert.match(source, /withVersionFooter\(publicAnnouncementBody\(draft\.text\), announcementVersion\(draft\)\)/);
+  assert.match(source, /withVersionFooter\(announcementBody\(draft\), announcementVersion\(draft\)\)/);
   assert.match(source, /withVersionFooter\(publicBody, announcementVersion\(draft\)\)/);
   assert.match(source, /announcement_history_v26_seeded/);
   assert.match(source, /listAnnouncementDrafts\(env\.DB, 10\)/);
-  assert.match(source, /Older drafts are automatically removed/);
+  assert.match(source, /New drafts replace the oldest/);
 });

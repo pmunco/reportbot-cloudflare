@@ -1,4 +1,4 @@
-# ReportBot v2.6 — deployment quick start
+# Strenger Lehrer v2.7.2 — deployment quick start
 
 See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. **Windows one-click deployment:** double-click `deploy.cmd` in this folder; it installs dependencies, runs tests, checks Cloudflare authentication and deploys. Manual alternative: run `npm ci`, `npm test`, then `npx wrangler deploy`. Send `/aitest` to your bot in a private admin chat after deployment. The first scheduled minute after deployment creates a version-stamped Persian release draft and privately reminds each configured admin to review and publish it; the same scheduler queues the localized `/start` notice for users. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
 
@@ -106,7 +106,7 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - Broadcast jobs are delivered in bounded batches (about 35 recipients per minute), with progress and a completion report to the admin.
 - **Backup**: `/backup` (or panel → 💾 Backup) sends a `.sql` file with all progress (members, reports, excuses, users, queue, settings…). Restore it with
   `npx wrangler d1 execute reportbot --remote --file=reportbot-backup-<date>.sql` (run `schema.sql` first on a new database). Keep a backup before bigger changes.
-- **Announcement drafts**: admin panel → 📣 Announcements. The first opening prepares four Groq-first AI-reviewed drafts (Intro, v1.1–1.8 changelog, v2/v2.1 intro, and v2.3 changelog); Cloudflare AI is the fallback. Review each draft, edit it, and publish only when you press Post. The latest 10 draft/published entries are retained. Channel posts use Telegram HTML formatting instead of visible Markdown asterisks.
+- **Announcement drafts**: admin panel → 📣 Announcements. The first opening prepares four Groq-first AI-reviewed drafts (Intro, v1.1–1.8 changelog, v2/v2.1 intro, and v2.3 changelog); Cloudflare AI is the fallback. Review each draft, edit it, and publish only when you press Post. The latest 10 non-publishing entries are retained, plus any entry currently being published. Channel posts use Telegram HTML formatting instead of visible Markdown asterisks.
 - **Deployment notices**: each new Cloudflare Worker version is detected through the Version Metadata binding. Users receive a one-time notice in their saved language asking them to send `/start`; admins receive a private reminder linked to the new editable release draft. Channel posts always include the current semantic version.
 - **`/rules`** and **`/faq`** show the rules and a FAQ in the member's language (in a group the bot sends them privately).
 - **Commands are not case-sensitive** (`/Status` = `/status`).
@@ -195,11 +195,11 @@ Admins are the IDs in `ADMIN_ID` (comma-separated) plus chat admins for in-group
 
 ## Setup
 
-**Requirements:** Node.js 18+, a Cloudflare account, a bot token from [@BotFather](https://t.me/BotFather).
+**Requirements:** Node.js 22.13 or newer, a Cloudflare account, a bot token from [@BotFather](https://t.me/BotFather).
 
 ```bash
-# 1. install
-npm install
+# 1. install the locked dependencies
+npm ci
 
 # 2. create the database and put its id into wrangler.toml
 npx wrangler d1 create reportbot
@@ -275,7 +275,7 @@ Without `WEBHOOK_SECRET` the bot still works, but the daily admin summary shows 
 | Missed-day limit | admin panel | 5 / month |
 | Rules text | `src/i18n.js` → `rules` | draft |
 | Report retention | `RETENTION_DAYS` in `src/index.js` | 120 days |
-| AI provider order (reports/translation) | secret `AI_PROVIDER_ORDER` | anthropic,nvidia,gemini,openrouter,groq,cloudflare,dahl,tokenrouter,tokenharbor |
+| AI provider order (reports/translation) | secret `AI_PROVIDER_ORDER` | groq,cloudflare,anthropic,nvidia,gemini,openrouter,dahl,tokenrouter,tokenharbor |
 | AI provider order (FAQ/channel) | secret `AI_FAQ_PROVIDER_ORDER` | groq,cloudflare,anthropic,nvidia,gemini,openrouter,dahl,tokenrouter,tokenharbor |
 | AI per-provider timeout (ms) | secret `AI_TIMEOUT_MS` | 12000 |
 | AI total timeout (ms) | secret `AI_TOTAL_TIMEOUT_MS` | 22000 |
@@ -387,7 +387,8 @@ npx wrangler deploy
 | `events` | Joins, leaves, kicks, links (for the admin summary) |
 | `report_drafts` | AI report drafts, translation, explanations and vocabulary preview (v2.4) |
 | `report_word_batches` | One grouped user-selected word submission per report, awaiting admin review (v2.4) |
-| `ai_support_logs` | Downloadable AI interactions (AI Support, report revision/translation, dictionary) with feature and user/provider metadata (v2.6) |
+| `ai_support_logs` | Downloadable AI interactions (AI Support, report revision/translation, dictionary and group translation) with feature and user/provider metadata (v2.6) |
+| `translation_usage_events` | Atomic group-translation quota reservations, pruned after 24 hours (v2.7.2) |
 | `dictionary_suggestions` | User-suggested words with fa/en/de meanings + distractors (v2) |
 | `quiz_questions` | 4-option vocabulary quizzes before report publishing (v2) |
 | `quiz_answers` | User quiz answers (correct/incorrect) (v2) |
@@ -576,3 +577,20 @@ npx wrangler deploy
 - Admin-only features visible in the historical screenshot (broadcast controls, announcement management, internal approval, provider chain and data administration) are deliberately excluded from channel drafts.
 - Historical draft seeding runs once. The existing announcement table continues to retain only the latest ten drafts; old drafts are deleted rather than recreated on every menu open.
 - Each historical draft preview and publication uses its own version footer (v2.1, v2.3, v1.1–1.8, etc.), not the currently deployed version.
+
+
+## v2.7 — Channel announcements and group translation
+
+- Admins can create a custom channel announcement from the Announcements manager: send the message, review the saved Telegram-HTML preview, edit it if needed, and publish it as Strenger Lehrer. New drafts are inserted into the existing latest-10 manager.
+- Admins can delete an announcement entry from the bot manager. This deletes only the D1 draft record; it does not delete or edit an already-published Telegram channel message. Drafts currently being published are protected from deletion.
+- In groups, `/translate` can be used as a reply to a text/caption message or followed by a word/phrase. The result is translated into the user's selected bot language.
+- Short words and phrases (up to 120 characters) include a `📚 /dictionary` button. Pressing it submits the original German term through the existing dictionary suggestion workflow for admin approval; no retyping is required. Longer message translations omit this button rather than silently truncating the text.
+- Group translation requests and responses are included in the downloadable chatbot interaction log, including cached answers.
+
+## v2.7.2 — Delivery, quota and announcement reliability
+
+- Private-user and group broadcasts now send sequentially and stop at the first Telegram 429 response. The saved cursor remains on that recipient/group, so later recipients are not sent ahead of the cursor and duplicated on the next cron tick.
+- Group-translation minute, hour and day limits are reserved with one conditional D1 insert. Concurrent requests can no longer overwrite JSON counters and exceed the configured limits. Active v2.7 JSON counters are migrated once, usage events older than 24 hours are cleaned up by the daily maintenance task, and the new table is included in database backups.
+- Announcement retention keeps all rows currently marked `posting`, plus the ten newest non-posting drafts. In-flight posts remain visible in the manager and cannot be pruned while Telegram publication is running.
+- Before a user's first group translation, the bot explains that submitted/replied text and translations may be processed by the configured AI provider and stored with the user's Telegram identity for admin review. The user must repeat `/translate` to proceed; the notice is shown once per user.
+- The README now documents the actual default AI provider order and the Node.js version required by the built-in SQLite test runner.

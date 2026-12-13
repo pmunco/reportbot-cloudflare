@@ -41,6 +41,7 @@ async function cleanup(database) {
   const cutoff = DateTime.now().setZone(logic.TEHRAN).minus({ days: RETENTION_DAYS }).toISODate();
   await db.deleteOldReports(database, cutoff);
   await db.deleteOldEvents(database, seats.nowSec() - 14 * 86400);
+  await db.deleteOldTranslationUsageEvents(database, Date.now() - 86400000);
 }
 
 /**
