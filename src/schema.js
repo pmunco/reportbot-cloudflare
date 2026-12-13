@@ -54,7 +54,22 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS idx_group_bans_active ON group_bans(chat_id, is_active, user_id)",
   "CREATE TABLE IF NOT EXISTS analytics_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_name TEXT NOT NULL,\n    user_id INTEGER,\n    chat_id INTEGER,\n    properties TEXT NOT NULL DEFAULT '{}',\n    created_at INTEGER NOT NULL\n)",
   "CREATE INDEX IF NOT EXISTS idx_analytics_event_time ON analytics_events(event_name, created_at DESC)",
-  "CREATE INDEX IF NOT EXISTS idx_analytics_user_time ON analytics_events(user_id, created_at DESC)"
+  "CREATE INDEX IF NOT EXISTS idx_analytics_user_time ON analytics_events(user_id, created_at DESC)",
+  "ALTER TABLE users ADD COLUMN consent_version TEXT",
+  "ALTER TABLE users ADD COLUMN consented_at INTEGER",
+  "ALTER TABLE users ADD COLUMN consent_withdrawn_at INTEGER",
+  "ALTER TABLE users ADD COLUMN last_active_at INTEGER",
+  "ALTER TABLE members ADD COLUMN last_seen_at INTEGER",
+  "CREATE TABLE IF NOT EXISTS bot_access_bans (\n    user_id INTEGER PRIMARY KEY,\n    banned_by INTEGER NOT NULL,\n    reason TEXT NOT NULL DEFAULT 'admin',\n    created_at INTEGER NOT NULL,\n    is_active INTEGER NOT NULL DEFAULT 1,\n    unbanned_by INTEGER,\n    unbanned_at INTEGER\n)",
+  "CREATE INDEX IF NOT EXISTS idx_bot_access_bans_active ON bot_access_bans(is_active, user_id)",
+  "CREATE TABLE IF NOT EXISTS report_comprehension_quizzes (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    report_id INTEGER NOT NULL UNIQUE,\n    chat_id INTEGER NOT NULL,\n    report_date TEXT NOT NULL,\n    author_user_id INTEGER NOT NULL,\n    questions_json TEXT NOT NULL,\n    group_message_id INTEGER,\n    created_at INTEGER NOT NULL,\n    closes_at INTEGER NOT NULL,\n    status TEXT NOT NULL DEFAULT 'open'\n)",
+  "CREATE INDEX IF NOT EXISTS idx_report_quizzes_due ON report_comprehension_quizzes(status, closes_at)",
+  "CREATE INDEX IF NOT EXISTS idx_report_quizzes_chat_date ON report_comprehension_quizzes(chat_id, report_date)",
+  "CREATE TABLE IF NOT EXISTS report_comprehension_sessions (\n    quiz_id INTEGER NOT NULL,\n    user_id INTEGER NOT NULL,\n    first_name TEXT,\n    username TEXT,\n    started_at INTEGER NOT NULL,\n    completed_at INTEGER,\n    PRIMARY KEY (quiz_id, user_id)\n)",
+  "CREATE INDEX IF NOT EXISTS idx_report_quiz_sessions_user ON report_comprehension_sessions(user_id, started_at DESC)",
+  "CREATE TABLE IF NOT EXISTS report_comprehension_answers (\n    quiz_id INTEGER NOT NULL,\n    user_id INTEGER NOT NULL,\n    question_index INTEGER NOT NULL,\n    selected_index INTEGER NOT NULL DEFAULT -1,\n    answer_text TEXT,\n    is_correct INTEGER NOT NULL,\n    created_at INTEGER NOT NULL,\n    PRIMARY KEY (quiz_id, user_id, question_index)\n)",
+  "ALTER TABLE report_comprehension_answers ADD COLUMN answer_text TEXT",
+  "CREATE INDEX IF NOT EXISTS idx_report_quiz_answers_score ON report_comprehension_answers(quiz_id, user_id, is_correct)"
 ];
 
 const initialized = new WeakMap();
@@ -76,6 +91,11 @@ export async function ensureSchema(DB) {
         catch (e) { if (!await hasColumn()) throw e; }
       }
     }
+
+    // Existing user profiles predate activity timestamps. Start their retention clock
+    // at this additive migration so old rows are not deleted without a known last-use date.
+    await DB.prepare("UPDATE users SET last_active_at = CAST(strftime('%s','now') AS INTEGER) WHERE last_active_at IS NULL").run();
+    await DB.prepare("UPDATE members SET last_seen_at = CAST(strftime('%s','now') AS INTEGER) WHERE last_seen_at IS NULL").run();
 
     // Preserve still-active v2.7 translation quotas when moving from the old
     // JSON counters in bot_state to the atomic event table. Stable source keys

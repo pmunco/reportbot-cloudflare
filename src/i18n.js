@@ -28,7 +28,7 @@ const S = {
 1. Bitte schreibe in Gruppenchats auf Deutsch. Nachrichten mit persischer/arabischer Schrift werden automatisch gelöscht.
 2. Reiche deinen Tagesbericht im privaten Bot-Chat ein: Tippe auf „Bericht schreiben“, sende deinen Entwurf, prüfe die KI-Überarbeitung und bestätige erst, wenn du zufrieden bist.
 3. Dein Bericht muss nicht perfekt sein. Schreibe ihn zuerst selbst; die KI hilft dir, dein Deutsch zu verbessern. Prüfe, ob der überarbeitete Text weiterhin das ausdrückt, was du sagen wolltest.
-4. Nutze /dictionary <Wort> oder antworte auf eine Nachricht mit /dictionary, um Vokabeln vorzuschlagen. Vorschläge werden in der Wörterbuch-Datenbank gespeichert und müssen von einem Admin freigegeben werden, bevor sie in Quizzen erscheinen.
+4. Nutze /dictionary <Wort> oder antworte auf eine Nachricht mit /dictionary, um Vokabeln vorzuschlagen. Vorschläge müssen von einem Admin freigegeben werden, bevor sie in Quizzen erscheinen.
 5. Berichte werden innerhalb derselben Gruppe mit Berichten der letzten 30 Tage auf kopierte Texte geprüft.
 6. In regulären Lerngruppen darfst du nur mit deinem persönlichen Einladungslink beitreten (einmalig verwendbar, 1 Stunde gültig). Exklusive Gruppen werden separat von ihren Admins verwaltet.
 7. In regulären Gruppen beträgt das standardmäßige Limit für fehlende Berichte 5 Tage pro Monat. Ein Admin kann einen Tag entschuldigen (zum Beispiel bei Krankheit); entschuldigte Tage zählen nicht als Fehlzeit. Exklusive Gruppen sind von der automatischen Entfernung wegen fehlender Berichte ausgenommen.
@@ -39,7 +39,7 @@ const S = {
 ۱. لطفاً در گروه‌ها به آلمانی بنویسید. پیام‌هایی که با خط فارسی/عربی نوشته شوند به‌طور خودکار حذف می‌شوند.
 ۲. گزارش روزانه را در گفت‌وگوی خصوصی ربات ارسال کنید: روی «نوشتن گزارش» بزنید، پیش‌نویس را بفرستید، بازنویسی هوش مصنوعی را بررسی کنید و فقط در صورت تأیید آن را منتشر کنید.
 ۳. گزارش شما لازم نیست بی‌نقص باشد. ابتدا خودتان بنویسید؛ هوش مصنوعی به بهتر شدن آلمانی شما کمک می‌کند. حتماً بررسی کنید که متن بازنویسی‌شده هنوز همان منظور شما را منتقل می‌کند.
-۴. برای پیشنهاد واژه از /dictionary <واژه> استفاده کنید یا روی پیام موردنظر ریپلای کرده و /dictionary بفرستید. پیشنهادها در پایگاه داده واژگان ذخیره می‌شوند و پیش از ورود به کویز باید توسط ادمین تأیید شوند.
+۴. برای پیشنهاد واژه از /dictionary <واژه> استفاده کنید یا روی پیام موردنظر ریپلای کرده و /dictionary بفرستید. پیشنهادها پیش از ورود به کویز باید توسط ادمین تأیید شوند.
 ۵. متن گزارش‌ها در همان گروه با گزارش‌های ۳۰ روز گذشته از نظر کپی بودن بررسی می‌شود.
 ۶. در گروه‌های آموزشی عادی فقط با لینک دعوت شخصی خود وارد شوید (یک‌بار مصرف و دارای اعتبار ۱ ساعت). گروه‌های اختصاصی جداگانه توسط ادمین‌های خود مدیریت می‌شوند.
 ۷. در گروه‌های عادی، سقف پیش‌فرض روزهای بدون گزارش ۵ روز در ماه است. ادمین می‌تواند یک روز را معذور کند (مثلاً به دلیل بیماری)؛ روز معذور غیبت محسوب نمی‌شود. گروه‌های اختصاصی از حذف خودکار به دلیل نداشتن گزارش معاف هستند.
@@ -47,10 +47,104 @@ const S = {
 ۹. برای دریافت کمک، وارد Help ← تماس با ادمین شوید یا از /support استفاده کنید.`,
   },
   rules_btn: {
-    en: '✅ I have read and accept the rules',
-    de: '✅ Ich habe die Regeln gelesen und akzeptiert',
-    fa: '✅ قوانین را خواندم و می‌پذیرم',
+    en: '✅ I have read the document, continue',
+    de: '✅ Ich habe das Dokument gelesen, weiter',
+    fa: '✅ سند را خواندم، ادامه می‌دهم',
   },
+
+  rules_pdf_intro: {
+    en: '📜 Before using Strenger Lehrer, please read the attached Rules & Data document. It explains the purpose of the bot, community rules, what information may be collected, how it is used, and how to withdraw consent. Press the button below only after reading the document. Pressing it confirms that you agree to all of its conditions.',
+    de: '📜 Bitte lies vor der Nutzung von Strenger Lehrer das angehängte Dokument zu Regeln und Daten. Es erklärt den Zweck des Bots, die Gemeinschaftsregeln, welche Informationen erfasst und wie sie verwendet werden können und wie du deine Einwilligung widerrufen kannst. Drücke die Schaltfläche erst nach dem Lesen. Mit dem Drücken bestätigst du, dass du allen Bedingungen zustimmst.',
+    fa: '📜 پیش از استفاده از Strenger Lehrer، لطفاً سند پیوست‌شده قوانین و اطلاعات را مطالعه کنید. در این سند هدف ربات، قوانین جامعه، اطلاعاتی که ممکن است جمع‌آوری شود، نحوه استفاده از آن‌ها و روش انصراف از رضایت توضیح داده شده است. فقط پس از مطالعه سند دکمه زیر را بزنید. فشردن این دکمه به معنی پذیرش تمام شرایط سند است.',
+  },
+  rules_pdf_caption: {
+    en: 'Strenger Lehrer — Community & Data Rules.',
+    de: 'Strenger Lehrer — Regeln und Daten.',
+    fa: 'قوانین جامعه و سیاست داده‌های Strenger Lehrer.',
+  },
+  rules_summary: {
+    en: `📜 Rules & Data Policy
+
+You can download the bilingual Rules & Data document below. It explains the learning purpose, community rules, data collected, administrator access, retention (maximum two years), and consent withdrawal.`,
+    de: `📜 Regeln und Daten
+
+Du kannst das zweisprachige Dokument unten erneut herunterladen. Es erklärt den Lernzweck, die Gemeinschaftsregeln, erfasste Daten, den Administratorzugriff, die Aufbewahrung (höchstens zwei Jahre) und den Widerruf der Einwilligung.`,
+    fa: `📜 قوانین و سیاست داده‌ها
+
+می‌توانید سند دوزبانه قوانین و اطلاعات را دوباره از دکمه زیر دریافت کنید. هدف آموزشی، قوانین جامعه، اطلاعات جمع‌آوری‌شده، دسترسی مدیران، مدت نگهداری (حداکثر دو سال) و روش انصراف از رضایت در آن توضیح داده شده است.`,
+  },
+  b_rules_pdf: { en: '📄 Download rules PDF', de: '📄 Regel-PDF herunterladen', fa: '📄 دریافت فایل PDF قوانین' },
+  b_withdraw_consent: { en: '⚠️ Withdraw consent', de: '⚠️ Einwilligung widerrufen', fa: '⚠️ انصراف از رضایت' },
+  b_continue: { en: 'Continue', de: 'Weiter', fa: 'ادامه' },
+  rules_pdf_send_failed: { en: 'I could not send the rules PDF. Please try /start again.', de: 'Das Regel-PDF konnte nicht gesendet werden. Bitte versuche /start erneut.', fa: 'ارسال فایل PDF قوانین ناموفق بود. لطفاً دوباره دستور /start را بفرستید.' },
+  withdraw_warning: {
+    en: `⚠️ <b>Before you continue, please understand the consequences.</b>
+
+• Your bot access will be disabled.
+• You will be removed from all learning groups and active queues/invitations will be cancelled.
+• You will lose access to your activity history and learning features.
+• No new activity records will be collected after withdrawal is processed.
+• Records collected before withdrawal will NOT be automatically deleted. They may remain for up to two years from their original creation date; an administrator may delete them earlier.
+
+This action cannot be undone by you. Only an administrator may decide whether to restore access. If you still want to withdraw, continue to the typed confirmation.`,
+    de: `⚠️ <b>Bitte lies die Folgen, bevor du fortfährst.</b>
+
+• Dein Bot-Zugang wird deaktiviert.
+• Du wirst aus allen Lerngruppen entfernt; aktive Warteschlangen und Einladungen werden aufgehoben.
+• Du verlierst den Zugriff auf deinen Aktivitätsverlauf und die Lernfunktionen.
+• Nach der Verarbeitung des Widerrufs werden keine neuen Aktivitätsdaten erfasst.
+• Vor dem Widerruf erfasste Daten werden NICHT automatisch gelöscht. Sie können bis zu zwei Jahre ab ihrem ursprünglichen Erstellungsdatum gespeichert bleiben; ein Administrator kann sie früher löschen.
+
+Du kannst diese Aktion nicht selbst rückgängig machen. Nur ein Administrator kann entscheiden, ob der Zugang wiederhergestellt wird. Wenn du weiterhin widerrufen möchtest, fahre mit der Bestätigung per Texteingabe fort.`,
+    fa: `⚠️ <b>پیش از ادامه، پیامدهای این تصمیم را با دقت بخوانید.</b>
+
+• دسترسی شما به ربات غیرفعال می‌شود.
+• از تمام گروه‌های آموزشی حذف می‌شوید و صف‌ها و دعوت‌نامه‌های فعال شما لغو می‌شوند.
+• دسترسی به سابقه فعالیت‌ها و قابلیت‌های آموزشی را از دست می‌دهید.
+• پس از ثبت انصراف، سابقه فعالیت جدیدی از شما جمع‌آوری نمی‌شود.
+• اطلاعاتی که پیش از انصراف جمع‌آوری شده‌اند به‌طور خودکار پاک نمی‌شوند. این اطلاعات ممکن است تا دو سال از تاریخ ایجادشان باقی بمانند؛ مدیر می‌تواند آن‌ها را زودتر حذف کند.
+
+شما نمی‌توانید این اقدام را شخصاً برگردانید. فقط مدیر می‌تواند درباره بازگرداندن دسترسی تصمیم بگیرد. اگر همچنان قصد انصراف دارید، برای تأیید نهایی ادامه دهید.`,
+  },
+  withdraw_type_prompt: {
+    en: `To avoid accidental withdrawal, type this exact sentence in a message:
+
+<code>I CONFIRM THAT I WANT TO WITHDRAW MY CONSENT AND UNDERSTAND ALL THE CONSEQUENCES.</code>
+
+Your access will be disabled only after the sentence matches exactly.`,
+    de: `Um einen versehentlichen Widerruf zu vermeiden, schreibe genau diesen Satz als Nachricht:
+
+<code>ICH BESTÄTIGE, DASS ICH MEINE EINWILLIGUNG WIDERRUFEN MÖCHTE UND ALLE FOLGEN VERSTEHE.</code>
+
+Dein Zugang wird erst deaktiviert, wenn der Satz exakt übereinstimmt.`,
+    fa: `برای جلوگیری از انصراف تصادفی، دقیقاً جمله زیر را به‌صورت پیام تایپ کنید:
+
+<code>تأیید می‌کنم که می‌خواهم رضایتم را پس بگیرم و تمام پیامدهای آن را درک کرده‌ام.</code>
+
+دسترسی شما فقط پس از تطبیق دقیق جمله غیرفعال می‌شود.`,
+  },
+  withdraw_success: {
+    en: 'Your withdrawal has been recorded. Your bot access is now disabled and you have been removed from the learning groups. Previously collected records remain subject to the stated retention period.',
+    de: 'Dein Widerruf wurde gespeichert. Dein Bot-Zugang ist deaktiviert und du wurdest aus den Lerngruppen entfernt. Bereits erfasste Daten unterliegen weiterhin der angegebenen Aufbewahrungsfrist.',
+    fa: 'انصراف شما ثبت شد. دسترسی شما به ربات غیرفعال و از گروه‌های آموزشی حذف شدید. اطلاعاتی که قبلاً جمع‌آوری شده‌اند همچنان تابع مدت نگهداری اعلام‌شده هستند.',
+  },
+  withdraw_cancelled: {
+    en: 'Withdrawal cancelled. Your access has not changed.',
+    de: 'Widerruf abgebrochen. Dein Zugang bleibt unverändert.',
+    fa: 'فرایند انصراف لغو شد. دسترسی شما تغییری نکرده است.',
+  },
+  consent_withdrawn_blocked: {
+    en: 'Your consent was withdrawn and your access to Strenger Lehrer is disabled. Contact an administrator if you believe this was a mistake.',
+    de: 'Du hast deine Einwilligung widerrufen; dein Zugang zu Strenger Lehrer ist deaktiviert. Wende dich an einen Administrator, wenn dies ein Fehler war.',
+    fa: 'رضایت شما پس گرفته شده و دسترسی شما به Strenger Lehrer غیرفعال است. اگر فکر می‌کنید اشتباهی رخ داده، با مدیر تماس بگیرید.',
+  },
+  bot_access_banned: {
+    en: 'Your access to Strenger Lehrer has been disabled by an administrator.',
+    de: 'Dein Zugang zu Strenger Lehrer wurde von einem Administrator gesperrt.',
+    fa: 'دسترسی شما به Strenger Lehrer توسط مدیر مسدود شده است.',
+  },
+  onboarding_required: { en: 'Please send /start in a private chat with the bot to choose your language, read the rules PDF and accept the conditions before using this feature.', de: 'Bitte sende /start in einem privaten Chat mit dem Bot, um deine Sprache zu wählen, das Regel-PDF zu lesen und die Bedingungen zu akzeptieren.', fa: 'لطفاً در گفت‌وگوی خصوصی با ربات دستور /start را بفرستید تا زبان خود را انتخاب کنید، فایل قوانین را بخوانید و پیش از استفاده از این قابلیت شرایط را بپذیرید.' },
+  b_open_bot: { en: 'Open bot', de: 'Bot öffnen', fa: 'باز کردن ربات' },
 
   menu: { en: '🏠 Main menu', de: '🏠 Hauptmenü', fa: '🏠 منوی اصلی' },
   b_level: { en: '🎓 Choose level', de: '🎓 Niveau wählen', fa: '🎓 انتخاب سطح' },
@@ -243,7 +337,7 @@ const S = {
   },
   report_no_group: { en: 'Join a group before writing a report.', de: 'Tritt zuerst einer Gruppe bei, um einen Bericht zu schreiben.', fa: 'برای نوشتن گزارش ابتدا وارد یک گروه شوید.' },
   report_already: { en: 'ℹ️ You already have a report for today.', de: 'ℹ️ Du hast heute schon einen Bericht.', fa: 'ℹ️ گزارش امروز شما قبلاً ثبت شده است.' },
-  report_ask: { en: '✍️ Send your report draft now (German, Persian, or English). I will revise it into natural German and show a preview. Nothing is posted without your confirmation.\n\nPrivacy note: your draft, AI revision and translation may be stored for admin review and service quality. Please do not include sensitive personal information.', de: '✍️ Schicke jetzt deinen Berichtsentwurf. Ich korrigiere ihn und zeige dir eine Vorschau. Ohne deine Bestätigung wird nichts veröffentlicht.\n\nDatenschutzhinweis: Dein Entwurf, die KI-Korrektur und die Übersetzung können zur Admin-Prüfung und Qualitätssicherung gespeichert werden. Bitte gib keine sensiblen persönlichen Daten ein.', fa: '✍️ پیش‌نویس گزارش خود را ارسال کنید. من آن را اصلاح می‌کنم و پیش‌نمایش می‌دهم. بدون تأیید شما چیزی منتشر نمی‌شود.\n\nنکته حریم خصوصی: متن اولیه، نسخه اصلاح‌شده هوش مصنوعی و ترجمه ممکن است برای بررسی ادمین و بهبود کیفیت ذخیره شوند. لطفاً اطلاعات شخصی و حساس وارد نکنید.' },
+  report_ask: { en: '✍️ Send your report draft now (German, Persian, or English). I will revise it into natural German and show a preview. Nothing is posted without your confirmation.', de: '✍️ Schicke jetzt deinen Berichtsentwurf. Ich korrigiere ihn und zeige dir eine Vorschau. Ohne deine Bestätigung wird nichts veröffentlicht.', fa: '✍️ پیش‌نویس گزارش خود را ارسال کنید. من آن را اصلاح می‌کنم و پیش‌نمایش می‌دهم. بدون تأیید شما چیزی منتشر نمی‌شود.' },
   report_working: { en: '🤖 Revising your report…', de: '🤖 Dein Bericht wird überarbeitet…', fa: '🤖 در حال اصلاح گزارش…' },
   report_revised_title: { en: '📝 Revised German report · tap the copy icon on the code block', de: '📝 Überarbeiteter deutscher Bericht · tippe auf das Kopiersymbol im Codeblock', fa: '📝 نسخه اصلاح‌شده آلمانی · برای کپی، روی آیکون کپیِ کادر متن بزنید' },
   report_copy_hint: { en: 'You can copy the whole report from this code block. The Revise button also reuses this version automatically.', de: 'Du kannst den ganzen Bericht über diesen Codeblock kopieren. „Überarbeiten“ verwendet diese Version automatisch weiter.', fa: 'می‌توانید کل گزارش را از همین کادر کپی کنید. دکمه «اصلاح دوباره» هم همین نسخه را خودکار استفاده می‌کند.' },
@@ -257,11 +351,11 @@ const S = {
   b_report_too_short: { en: '✏️ Add more text', de: '✏️ Text ergänzen', fa: '✏️ تکمیل متن' },
   report_words_intro: { en: '📚 Your report is posted! Here are useful words and phrases from it. Choose what you want to add to the shared dictionary:', de: '📚 Dein Bericht wurde veröffentlicht! Hier sind nützliche Wörter und Ausdrücke daraus. Wähle aus, was ins gemeinsame Wörterbuch soll:', fa: '📚 گزارشت منتشر شد! چند واژه و عبارت کاربردی از داخل گزارش را پیدا کردم. هرکدام را دوست داری به واژه‌نامه مشترک اضافه شود انتخاب کن:' },
   report_words_no_ai: { en: 'I could not find automatic suggestions this time.', de: 'Diesmal konnte ich keine automatischen Vorschläge finden.', fa: 'این بار پیشنهاد خودکاری پیدا نکردم.' },
-  report_words_instructions: { en: 'Tap the numbered buttons to select or deselect suggestions. Use “Write your own” to add German words or phrases exactly as they appear in your report. You can submit up to 5 items total.', de: 'Tippe auf die nummerierten Buttons, um Vorschläge auszuwählen oder abzuwählen. Mit „Eigene hinzufügen“ kannst du deutsche Wörter oder Wendungen ergänzen, die genau so in deinem Bericht stehen. Insgesamt höchstens 5 Einträge.', fa: 'برای انتخاب یا لغو انتخاب پیشنهادها روی دکمه‌های شماره‌دار بزن. با «نوشتن واژه دلخواه» می‌توانی واژه یا عبارت آلمانی را دقیقاً مطابق متن گزارش اضافه کنی. مجموع موارد حداکثر ۵ مورد است.' },
-  report_words_custom_prompt: { en: 'Send one or more German words/phrases exactly as they appear in your report. Separate multiple entries with commas or new lines. They count toward the same 5-item limit.', de: 'Sende ein oder mehrere deutsche Wörter/Wendungen genau so, wie sie in deinem Bericht vorkommen. Trenne mehrere Einträge durch Kommas oder neue Zeilen. Sie zählen zum selben Limit von 5 Einträgen.', fa: 'یک یا چند واژه/عبارت آلمانی را دقیقاً همان‌طور که در گزارشت آمده بفرست. موارد متعدد را با ویرگول یا خط جدید جدا کن. این موارد هم جزو سقف ۵تایی هستند.' },
+  report_words_instructions: { en: 'Tap the numbered buttons to select or deselect suggestions. Use “Write your own” to add German words or phrases exactly as they appear in your report. You can submit up to 10 items total.', de: 'Tippe auf die nummerierten Buttons, um Vorschläge auszuwählen oder abzuwählen. Mit „Eigene hinzufügen“ kannst du deutsche Wörter oder Wendungen ergänzen, die genau so in deinem Bericht stehen. Insgesamt höchstens 10 Einträge.', fa: 'برای انتخاب یا لغو انتخاب پیشنهادها روی دکمه‌های شماره‌دار بزن. با «نوشتن واژه دلخواه» می‌توانی واژه یا عبارت آلمانی را دقیقاً مطابق متن گزارش اضافه کنی. مجموع موارد حداکثر ۱۰ مورد است.' },
+  report_words_custom_prompt: { en: 'Send one or more German words/phrases exactly as they appear in your report. Separate multiple entries with commas or new lines. They count toward the same 10-item limit.', de: 'Sende ein oder mehrere deutsche Wörter/Wendungen genau so, wie sie in deinem Bericht vorkommen. Trenne mehrere Einträge durch Kommas oder neue Zeilen. Sie zählen zum selben Limit von 10 Einträgen.', fa: 'یک یا چند واژه/عبارت آلمانی را دقیقاً همان‌طور که در گزارشت آمده بفرست. موارد متعدد را با ویرگول یا خط جدید جدا کن. این موارد هم جزو سقف ۱۰تایی هستند.' },
   report_words_invalid: { en: 'I could not understand that selection. Send valid item numbers or German phrases from your report.', de: 'Ich konnte die Auswahl nicht verstehen. Sende gültige Nummern oder deutsche Ausdrücke aus deinem Bericht.', fa: 'انتخاب را متوجه نشدم. لطفاً شماره‌های معتبر یا عبارت‌های آلمانی که داخل گزارشت هستند بفرست.' },
   report_words_must_be_in_report: { en: '“{phrase}” was not found in your posted report. Custom words must appear in the report exactly.', de: '„{phrase}“ wurde in deinem veröffentlichten Bericht nicht gefunden. Eigene Wörter müssen genau darin vorkommen.', fa: 'عبارت «{phrase}» در گزارش منتشرشده پیدا نشد. واژه یا عبارت دلخواه باید دقیقاً داخل گزارش باشد.' },
-  report_words_max: { en: 'You can suggest up to 5 words or phrases per report. Please send no more than 5.', de: 'Du kannst pro Bericht höchstens 5 Wörter oder Ausdrücke vorschlagen.', fa: 'برای هر گزارش حداکثر ۵ واژه یا عبارت می‌توانی پیشنهاد بدهی.' },
+  report_words_max: { en: 'You can suggest up to 10 words or phrases per report. Please send no more than 10.', de: 'Du kannst pro Bericht höchstens 10 Wörter oder Ausdrücke vorschlagen.', fa: 'برای هر گزارش حداکثر ۱۰ واژه یا عبارت می‌توانی پیشنهاد بدهی.' },
   report_words_processing: { en: '🤖 Preparing the dictionary entries…', de: '🤖 Wörterbucheinträge werden vorbereitet…', fa: '🤖 در حال آماده‌سازی مدخل‌های واژه‌نامه…' },
   report_words_retry: { en: 'I could not prepare these entries. Please send your selection again.', de: 'Die Einträge konnten nicht vorbereitet werden. Bitte sende deine Auswahl erneut.', fa: 'آماده‌سازی واژه‌ها ناموفق بود. لطفاً انتخابت را دوباره بفرست.' },
   report_words_submitted: { en: '✅ Your word list has been sent to the admins in one grouped submission. Thanks!', de: '✅ Deine Wortliste wurde gesammelt an die Admins gesendet. Danke!', fa: '✅ فهرست واژه‌ها یک‌جا برای بررسی به ادمین ارسال شد. ممنون! 💚' },
@@ -300,7 +394,7 @@ const S = {
   quiz_correct_short: { en: 'Correct!', de: 'Richtig!', fa: 'درست!' },
   quiz_wrong_short: { en: 'Not quite', de: 'Nicht ganz', fa: 'نادرست' },
   quiz_expired: { en: 'This question is no longer active.', de: 'Diese Frage ist nicht mehr aktiv.', fa: 'این پرسش دیگر فعال نیست.' },
-  dictionary_usage: { en: 'Use /dictionary Haus, or reply to a message with /dictionary. Your word and AI translation may be stored for admin review.', de: 'Nutze /dictionary Haus oder antworte auf eine Nachricht mit /dictionary. Dein Wort und die KI-Übersetzung können zur Admin-Prüfung gespeichert werden.', fa: 'از /dictionary Haus استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید. واژه و ترجمه هوش مصنوعی ممکن است برای بررسی ادمین ذخیره شوند.' },
+  dictionary_usage: { en: 'Use /dictionary Haus, or reply to a message with /dictionary.', de: 'Nutze /dictionary Haus oder antworte auf eine Nachricht mit /dictionary.', fa: 'از /dictionary Haus استفاده کنید یا روی پیامی ریپلای کرده و /dictionary بنویسید.' },
 
   // FAQ/Support/AI (v2.1)
   b_faq: { en: '❓ FAQ', de: '❓ FAQ', fa: '❓ پرسش‌های متداول' },
@@ -313,14 +407,14 @@ const S = {
   channel_messages_title: { en: '📢 Latest Channel Updates', de: '📢 Neueste Kanal-Updates', fa: '📢 آخرین آپدیت‌های کانال' },
   channel_messages_empty: { en: 'No channel messages yet.', de: 'Noch keine Kanal-Nachrichten.', fa: 'هنوز پیامی در کانال ثبت نشده.' },
   ai_support_title: { en: '🤖 AI Support Chat', de: '🤖 KI-Support-Chat', fa: '🤖 چت پشتیبانی هوشمند' },
-  ai_support_prompt: { en: 'Ask me anything about the bot, German learning, reports, quizzes, or themes! Questions and answers are saved for admin review and support improvements.', de: 'Frag mich alles über den Bot, Deutschlernen, Berichte, Quizze oder Themen! Fragen und Antworten werden für die Admin-Prüfung und zur Verbesserung des Supports gespeichert.', fa: 'هر سوالی درباره ربات، یادگیری آلمانی، گزارش‌ها، کویزها یا تم‌ها داری بپرس! پرسش‌ها و پاسخ‌ها برای بررسی ادمین و بهتر شدن پشتیبانی ذخیره می‌شوند.' },
+  ai_support_prompt: { en: 'Ask me anything about the bot, German learning, reports, quizzes, or themes!', de: 'Frag mich alles über den Bot, Deutschlernen, Berichte, Quizze oder Themen!', fa: 'هر سوالی درباره ربات، یادگیری آلمانی، گزارش‌ها، کویزها یا موضوعات داری بپرس!' },
   ai_support_error: { en: '⚠️ AI Support is temporarily unavailable. Please try again later or return to Help.', de: '⚠️ Der KI-Support ist vorübergehend nicht erreichbar. Bitte versuche es später erneut oder gehe zurück zu Hilfe.', fa: '⚠️ پشتیبانی هوشمند موقتاً در دسترس نیست. لطفاً بعداً دوباره تلاش کنید یا به بخش Help برگردید.' },
   ai_support_log_failed: { en: 'I could not securely save this question and answer, so I have not sent the answer. Please try again in a moment.', de: 'Ich konnte diese Frage und Antwort nicht sicher speichern und habe die Antwort deshalb nicht gesendet. Bitte versuche es gleich noch einmal.', fa: 'نتوانستم سؤال و پاسخ را با اطمینان در پایگاه داده ذخیره کنم؛ بنابراین پاسخ را ارسال نکردم. لطفاً کمی بعد دوباره تلاش کنید.' },
   ai_banned: { en: '🚫 AI Support is currently unavailable for this account. If you think this is a mistake, please check the Help section.', de: '🚫 Der KI-Support ist für dieses Konto derzeit nicht verfügbar. Wenn du einen Fehler vermutest, schau bitte im Hilfe-Bereich nach.', fa: '🚫 در حال حاضر دسترسی این حساب به پشتیبانی هوشمند فعال نیست. اگر فکر می‌کنید اشتباهی رخ داده، بخش راهنما را ببینید.' },
   ai_abuse_logged: { en: '⚠️ Your message was flagged and logged. Repeated violations will result in a ban.', de: '⚠️ Deine Nachricht wurde markiert und protokolliert. Wiederholte Verstöße führen zum Ausschluss.', fa: '⚠️ پیام شما علامت‌گذاری و ثبت شد. تکرار نقض قوانین منجر به بن شدن می‌شود.' },
   b_contact_admin: { en: '💬 Contact Admin Directly', de: '💬 Admin direkt kontaktieren', fa: '💬 تماس مستقیم با ادمین' },
   b_clear_chat: { en: '🗑 Reset chat context', de: '🗑 Chat-Kontext zurücksetzen', fa: '🗑 بازنشانی زمینه گفت‌وگو' },
-  ai_chat_cleared: { en: '✅ Recent AI chat context was reset. Your questions and the bot’s answers remain saved in the database audit log.', de: '✅ Der aktuelle KI-Chat-Kontext wurde zurückgesetzt. Deine Fragen und die Antworten des Bots bleiben im Datenbank-Protokoll gespeichert.', fa: '✅ زمینه گفت‌وگوی اخیر هوش مصنوعی بازنشانی شد. پرسش‌ها و پاسخ‌های ربات همچنان در گزارش پایگاه داده ذخیره هستند.' },
+  ai_chat_cleared: { en: '✅ Recent AI chat context was reset.', de: '✅ Der aktuelle KI-Chat-Kontext wurde zurückgesetzt.', fa: '✅ زمینه گفت‌وگوی اخیر هوش مصنوعی بازنشانی شد.' },
 
   // Rules editing (v2.1)
   b_edit_rules: { en: '✏️ Edit Rules', de: '✏️ Regeln bearbeiten', fa: '✏️ ویرایش قوانین' },
@@ -335,21 +429,75 @@ const S = {
   dictionary_working: { en: '🤖 Preparing translations for admin review…', de: '🤖 Übersetzungen für die Admin-Prüfung werden vorbereitet…', fa: '🤖 در حال آماده‌سازی ترجمه‌ها برای بررسی ادمین…' },
   dictionary_sent: { en: '✅ Sent to the admins for approval.', de: '✅ Zur Genehmigung an die Admins gesendet.', fa: '✅ برای تأیید به ادمین‌ها ارسال شد.' },
 
+  dictionary_entry: {
+    en: `📚 <b>Dictionary entry</b>
+
+🇩🇪 Original: <b>{word}</b>
+🇮🇷 Persian: {fa}
+🇬🇧 English: {en}
+
+✅ This entry has also been submitted for admin approval.`,
+    de: `📚 <b>Wörterbucheintrag</b>
+
+🇩🇪 Original: <b>{word}</b>
+🇮🇷 Persisch: {fa}
+🇬🇧 Englisch: {en}
+
+✅ Der Eintrag wurde außerdem zur Admin-Freigabe eingereicht.`,
+    fa: `📚 <b>مدخل واژه‌نامه</b>
+
+🇩🇪 واژه اصلی: <b>{word}</b>
+🇮🇷 ترجمه فارسی: {fa}
+🇬🇧 ترجمه انگلیسی: {en}
+
+✅ این واژه برای تأیید مدیر نیز ارسال شد.`,
+  },
+  comprehension_button: { en: '📝 Answer questions', de: '📝 Fragen beantworten', fa: '📝 پاسخ به پرسش‌ها' },
+  comprehension_group_intro: {
+    en: '📖 <b>Reading comprehension</b>\nAnswer the three questions about this report before midnight (Tehran time). Questions are shown one by one in the private bot chat.',
+    de: '📖 <b>Leseverständnis</b>\nBeantworte die drei Fragen zu diesem Bericht bis Mitternacht (Teheraner Zeit). Die Fragen werden dir einzeln im privaten Bot-Chat gestellt.',
+    fa: '📖 <b>درک مطلب</b>\nتا نیمه‌شب به وقت تهران به سه پرسش درباره این گزارش پاسخ بدهید. پرسش‌ها یکی‌یکی در گفت‌وگوی خصوصی ربات نمایش داده می‌شوند.',
+  },
+  comprehension_answer_prompt: {
+    en: '✍️ Type your answer below. A short answer is enough.',
+    de: '✍️ Schreibe deine Antwort als Nachricht. Eine kurze Antwort reicht.',
+    fa: '✍️ پاسخ خود را به‌صورت پیام تایپ کنید. یک پاسخ کوتاه کافی است.',
+  },
+  comprehension_check_failed: {
+    en: 'I could not check that answer just now. Please send it again.',
+    de: 'Ich konnte die Antwort gerade nicht prüfen. Bitte sende sie noch einmal.',
+    fa: 'در حال حاضر نتوانستم پاسخ را بررسی کنم. لطفاً دوباره آن را بفرستید.',
+  },
+  comprehension_cancelled: {
+    en: 'Quiz paused. You can reopen it from the group button before midnight.',
+    de: 'Quiz pausiert. Du kannst es vor Mitternacht über die Gruppenschaltfläche erneut öffnen.',
+    fa: 'آزمون متوقف شد. تا پیش از نیمه‌شب می‌توانید دوباره از دکمه گروه وارد شوید.',
+  },
+  comprehension_closed: { en: 'This report quiz is closed. Answers were accepted only until midnight Tehran time.', de: 'Dieses Lesequiz ist geschlossen. Antworten waren nur bis Mitternacht (Teheraner Zeit) möglich.', fa: 'این آزمون بسته شده است. پاسخ‌ها فقط تا نیمه‌شب به وقت تهران پذیرفته می‌شدند.' },
+  comprehension_already_done: { en: 'You have already completed this quiz.', de: 'Du hast dieses Quiz bereits abgeschlossen.', fa: 'شما قبلاً به این آزمون پاسخ داده‌اید.' },
+  comprehension_open_private: { en: 'Open the bot in a private chat to answer the questions one by one.', de: 'Öffne den Bot im privaten Chat, um die Fragen nacheinander zu beantworten.', fa: 'برای پاسخ دادن به پرسش‌ها به‌ترتیب، ربات را در گفت‌وگوی خصوصی باز کنید.' },
+  comprehension_correct: { en: '✅ Correct!', de: '✅ Richtig!', fa: '✅ درست است!' },
+  comprehension_wrong: { en: '❌ Not quite. Correct answer: {answer}', de: '❌ Leider falsch. Richtige Antwort: {answer}', fa: '❌ پاسخ درست نیست. پاسخ صحیح: {answer}' },
+  comprehension_complete: { en: 'You answered {correct}/3 questions correctly. Thanks for taking part!', de: 'Du hast {correct}/3 Fragen richtig beantwortet. Danke fürs Mitmachen!', fa: 'شما به {correct} سؤال از ۳ سؤال درست پاسخ دادید. ممنون از شرکت شما!' },
+  comprehension_question_title: { en: '📖 Reading comprehension · Question {n}/3', de: '📖 Leseverständnis · Frage {n}/3', fa: '📖 درک مطلب · پرسش {n}/۳' },
+  comprehension_score_heading: {
+    en: '🏆 <b>Leaderboard</b>',
+    de: '🏆 <b>Ergebnisse</b>',
+    fa: '🏆 <b>جدول امتیازات</b>',
+  },
+
   // Translation commands (v2.1)
   translate_usage: { en: 'Reply to a message with /translate, or send /translate followed by a word or phrase.', de: 'Antworte mit /translate auf eine Nachricht oder schreibe /translate gefolgt von einem Wort oder Ausdruck.', fa: 'برای ترجمه، روی پیام موردنظر ریپلای کنید و /translate را بفرستید؛ یا بنویسید /translate واژه یا عبارت.' },
   translate_no_text: { en: 'The replied message has no text to translate.', de: 'Die beantwortete Nachricht hat keinen Text zum Übersetzen.', fa: 'پیام ریپلای‌شده متنی برای ترجمه ندارد.' },
   translate_group_only: { en: 'Use /translate in a group: reply to a message or add a word/phrase after the command.', de: 'Verwende /translate in einer Gruppe: antworte auf eine Nachricht oder füge ein Wort/einen Ausdruck hinzu.', fa: 'دستور /translate را در گروه استفاده کنید: روی یک پیام ریپلای کنید یا بعد از دستور یک واژه/عبارت بنویسید.' },
   translate_too_long: { en: 'Please translate a message or phrase up to 3,000 characters.', de: 'Bitte übersetze eine Nachricht oder einen Ausdruck mit maximal 3.000 Zeichen.', fa: 'لطفاً پیام یا عبارتی حداکثر تا ۳۰۰۰ نویسه برای ترجمه ارسال کنید.' },
-  translate_privacy_notice: {
-    en: '🔒 Before your first translation: the text you submit or reply to, and the generated translation, may be processed by the bot’s configured AI provider and stored with your Telegram name and ID for admin review and service quality. Admins can access these records in the chatbot log export. Please do not submit sensitive personal information. Send /translate again to continue.',
-    de: '🔒 Vor deiner ersten Übersetzung: Der Text, den du sendest oder auf den du antwortest, sowie die erzeugte Übersetzung können vom konfigurierten KI-Anbieter verarbeitet und zusammen mit deinem Telegram-Namen und deiner ID zur Admin-Prüfung und Qualitätssicherung gespeichert werden. Admins können diese Einträge im Chatbot-Logexport einsehen. Bitte sende keine sensiblen personenbezogenen Daten. Sende /translate erneut, um fortzufahren.',
-    fa: '🔒 پیش از اولین ترجمه: متنی که ارسال می‌کنید یا به آن ریپلای می‌کنید و ترجمه تولیدشده ممکن است توسط سرویس هوش مصنوعی تنظیم‌شده برای ربات پردازش و همراه نام و شناسه تلگرام شما برای بررسی ادمین و بهبود کیفیت ذخیره شود. ادمین‌ها می‌توانند این موارد را در خروجی گزارش گفتگوها ببینند. لطفاً اطلاعات شخصی و حساس ارسال نکنید. برای ادامه، دستور /translate را دوباره بفرستید.'
-  },
   translate_already: { en: 'Already translated to {lang}:\n\n{translation}', de: 'Bereits in {lang} übersetzt:\n\n{translation}', fa: 'قبلاً به {lang} ترجمه شده:\n\n{translation}' },
   translate_rate_limit_minute: { en: 'Rate limit: max 10 translations per minute. Please wait.', de: 'Ratenlimit: max. 10 Übersetzungen pro Minute. Bitte warten.', fa: 'محدودیت نرخ: حداکثر ۱۰ ترجمه در دقیقه. لطفاً صبر کنید.' },
   translate_rate_limit_hour: { en: 'Group rate limit: max 50 translations per hour. Please wait.', de: 'Gruppen-Ratenlimit: max. 50 Übersetzungen pro Stunde. Bitte warten.', fa: 'محدودیت نرخ گروه: حداکثر ۵۰ ترجمه در ساعت. لطفاً صبر کنید.' },
   translate_rate_limit_day: { en: 'Daily limit: max 200 translations per day. Please wait.', de: 'Tageslimit: max. 200 Übersetzungen pro Tag. Bitte warten.', fa: 'محدودیت روزانه: حداکثر ۲۰۰ ترجمه در روز. لطفاً صبر کنید.' },
   translate_working: { en: 'Translating to {lang}...', de: 'Übersetze nach {lang}...', fa: 'در حال ترجمه به {lang}...' },
+  translate_pair_working: { en: 'Translating into Persian and English…', de: 'Übersetze ins Persische und Englische…', fa: 'در حال ترجمه به فارسی و انگلیسی…' },
+  translate_pair_title: { en: '🌐 Persian and English translations', de: '🌐 Persische und englische Übersetzungen', fa: '🌐 ترجمه فارسی و انگلیسی' },
   translate_result: { en: 'Translation to {lang}:\n\n{translation}', de: 'Übersetzung nach {lang}:\n\n{translation}', fa: 'ترجمه به {lang}:\n\n{translation}' },
   translate_failed: { en: 'Translation failed. Please try again later.', de: 'Übersetzung fehlgeschlagen. Bitte später erneut versuchen.', fa: 'ترجمه ناموفق بود. لطفاً بعداً دوباره تلاش کنید.' },
 
@@ -373,10 +521,6 @@ const S = {
   vocab_rejected: { en: '❌ Rejected.', de: '❌ Abgelehnt.', fa: '❌ رد شد.' },
   b_view_approved: { en: '📖 View Approved', de: '📖 Genehmigte ansehen', fa: '📖 مشاهده تأییدشده‌ها' },
 
-  b_faq: { en: '❓ FAQ', de: '❓ FAQ', fa: '❓ پرسش‌های متداول' },
-  b_leave_queue: { en: '❌ Leave queue', de: '❌ Warteschlange verlassen', fa: '❌ خروج از صف' },
-  b_resend: { en: '🔁 Send link again', de: '🔁 Link erneut senden', fa: '🔁 ارسال دوباره لینک' },
-  b_cancel_invite: { en: '❌ Cancel link', de: '❌ Link verwerfen', fa: '❌ لغو لینک' },
   left_queue: {
     en: '✅ You left the queue. You can choose a level again anytime.',
     de: '✅ Du hast die Warteschlange verlassen. Du kannst jederzeit erneut ein Niveau wählen.',
@@ -394,9 +538,9 @@ const S = {
   },
 
   faq: {
-    en: 'Choose one of the common questions below. AI Support will answer it. Your question and the bot’s answer are saved in the database and may be reviewed by admins for support and service improvement. You can also ask your own question.',
-    de: 'Wähle unten eine häufige Frage aus. Der KI-Support beantwortet sie. Deine Frage und die Antwort des Bots werden in der Datenbank gespeichert und können von Admins zur Unterstützung und Verbesserung des Dienstes geprüft werden. Du kannst auch eine eigene Frage stellen.',
-    fa: 'یکی از پرسش‌های پرتکرار زیر را انتخاب کنید تا پشتیبانی هوشمند پاسخ دهد. سؤال شما و پاسخ ربات در پایگاه داده ذخیره می‌شود و ممکن است ادمین‌ها برای پشتیبانی و بهبود سرویس آن را بررسی کنند. همچنین می‌توانید سؤال دلخواه خودتان را بپرسید.',
+    en: 'Choose one of the common questions below. AI Support will answer it. You can also ask your own question.',
+    de: 'Wähle unten eine häufige Frage aus. Der KI-Support beantwortet sie. Du kannst auch eine eigene Frage stellen.',
+    fa: 'یکی از پرسش‌های پرتکرار زیر را انتخاب کنید تا پشتیبانی هوشمند پاسخ دهد. همچنین می‌توانید سؤال دلخواه خودتان را بپرسید.',
   },
 
   help_general: {
@@ -553,8 +697,9 @@ export const ADMIN_HELP = `🛠 Admin only
 
 export function t(lang, key, vars = {}) {
   const entry = S[key];
-  if (!entry) return key;
-  let s = entry[lang] ?? entry.en;
+  if (entry == null) return key;
+  let s = typeof entry === 'string' ? entry : (entry[lang] ?? entry.en);
+  if (typeof s !== 'string') return key;
   for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
   return s;
 }

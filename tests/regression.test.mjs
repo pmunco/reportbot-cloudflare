@@ -12,11 +12,13 @@ import { APP_VERSION, RELEASE_NOTES, announcementVersion, withVersionFooter } fr
 import { buildDailyStatusText, refreshDailyStatus, postDailyReports } from '../src/status.js';
 import {
   normalizeWordSelectionInput, toggleSuggestedWord, toggleAllSuggestedWords, addCustomReportWords,
-  normalizeTranslationLanguage, extractTranslationSource, registerLearning,
+  normalizeTranslationLanguage, extractTranslationSource, registerLearning, closeDueReportComprehensionQuizzes,
 } from '../src/learning.js';
 import { cleanupChatMessages, cleanupDueMessages } from '../src/message-cleanup.js';
-import { t, helpText, BEGINNER_FAQ, BEGINNER_FAQ_CONTEXT } from '../src/i18n.js';
+import { t, helpText, LANGS, BEGINNER_FAQ, BEGINNER_FAQ_CONTEXT } from '../src/i18n.js';
 import { buildBackupSql } from '../src/backup.js';
+import { RULES_VERSION, WITHDRAWAL_PHRASES, hasCurrentConsent } from '../src/consent.js';
+import { rulesPdfBytes } from '../src/rules-pdf.js';
 
 const openAI = text => Response.json({ choices: [{ message: { content: text } }] });
 const mockFetch = async (fn, body) => {
@@ -33,6 +35,82 @@ function sqliteD1() {
     return obj;
   }, async batch(statements) { return Promise.all(statements.map(s => s.run())); }, close() { sqlite.close(); } };
 }
+test('i18n dictionary contains no duplicate top-level translation keys', async () => {
+  const source = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  const match = source.match(/const S = \{([\s\S]*?)\n\};\n\nexport/);
+  assert.ok(match, 'translation dictionary object is present');
+  const keys = [...match[1].matchAll(/^  ([A-Za-z_$][\w$]*)\s*:/gm)].map(item => item[1]);
+  const seen = new Set();
+  const duplicates = [];
+  for (const key of keys) {
+    if (seen.has(key)) duplicates.push(key);
+    seen.add(key);
+  }
+  assert.deepEqual(duplicates, [], `duplicate translation keys: ${duplicates.join(', ')}`);
+});
+
+
+test('v2.9 i18n handles literal strings and removes redundant PDF language-order captions', () => {
+  assert.match(t('de', 'comprehension_group_intro'), /Leseverständnis/);
+  assert.match(t('de', 'comprehension_score_heading'), /Ergebnisse/);
+  assert.doesNotMatch(t('fa', 'rules_pdf_caption'), /ابتدا انگلیسی و سپس فارسی/);
+  assert.doesNotMatch(t('en', 'rules_pdf_caption'), /English first, Persian second/i);
+});
+
+test('v2.9 report revision extracts quoted idioms from AI feedback into the vocabulary list', async () => {
+  const env = {
+    AI_PROVIDER_ORDER: 'cloudflare',
+    AI: { run: async () => ({ response: {
+      revised: 'Berichte um halb sechs sind eine ganz andere Hausnummer.',
+      translation: 'Reports at half past five are a different story.',
+      feedback: 'Die Wendung „ganz andere Hausnummer“ ist besonders nützlich.',
+      related: false, explanations: [],
+      vocabulary: [{ german: 'Berichte', meaning_fa: 'گزارش‌ها', meaning_en: 'reports', meaning_de: 'Berichte' }],
+    } }) },
+  };
+  const result = await ai.reviseReport(env, { text: 'Berichte um halb sechs sind eine ganz andere Hausnummer.', level: 'A2', lang: 'en' });
+  assert.ok(result.vocabulary.some(x => x.german === 'ganz andere Hausnummer'));
+});
+
+test('v2.9 /translate generates Persian and English results together', async () => {
+  const env = {
+    AI_PROVIDER_ORDER: 'cloudflare',
+    AI: { run: async (_model, input) => {
+      assert.match(input.messages[0].content, /independently into Persian and English/);
+      return { response: { translation_fa: 'گزارش‌ها متفاوت هستند.', translation_en: 'The reports are different.' } };
+    } },
+  };
+  assert.deepEqual(await ai.translateMessageBoth(env, 'Die Berichte sind anders.'), {
+    fa: 'گزارش‌ها متفاوت هستند.', en: 'The reports are different.',
+  });
+});
+
+test('v2.9 dictionary sentence shortcut extracts a German idiom instead of storing the whole sentence', async () => {
+  const env = {
+    AI_PROVIDER_ORDER: 'cloudflare',
+    AI: { run: async () => ({ response: { term: 'ganz andere Hausnummer' } }) },
+  };
+  assert.equal(await ai.extractDictionaryTerm(env, 'Berichte um halb sechs sind echt noch mal eine ganz andere Hausnummer!'),
+    'ganz andere Hausnummer');
+});
+
+test('v2.9 admin dictionary suggestions have approve, reject, defer and edit actions; review/accept clean up transient messages', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(learning, /⏳ Check later/);
+  assert.match(learning, /✏️ Edit/);
+  assert.match(privateSource, /act === 'dl'/);
+  assert.match(privateSource, /act === 'de'/);
+  assert.match(privateSource, /deleteMessage\(user\.user_id, id\)/);
+  assert.match(privateSource, /getReleaseReminderStates/);
+  assert.match(privateSource, /Approved \$\{words\.length\} word\(s\)[\s\S]*?⬅️ Admin panel/);
+});
+
+test('v2.9 revised report is sent as a Telegram monospace preformatted block', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  assert.match(learning, /<pre>\$\{escHtml\(draft\.revised\)\}<\/pre>/);
+});
+
 test('native Cloudflare alone can revise reports and return object JSON', async () => {
   const env = { AI: { run: async (_model, input) => { assert.equal(input.response_format.type, 'json_object'); assert.equal('signal' in input, false); return {response:{revised:'Ich lerne Deutsch.',feedback:'Good',related:true}}; } } };
   assert.equal((await ai.reviseReport(env,{text:'Ich lernen Deutsch.',level:'A2',lang:'en'})).provider,'cloudflare');
@@ -582,10 +660,10 @@ test('each Worker version queues a one-time deployment notice in each user langu
     const env = { DB: D, CF_VERSION_METADATA: { id: 'version-2026-12-12' } };
     await seats.deliveryTick(bot, env);
     assert.deepEqual(delivered.map(x => x.chatId), [11, 22, 33]);
-    assert.match(delivered[0].text, /ربات به نسخه v2\.8\.0 به‌روزرسانی شد/);
+    assert.match(delivered[0].text, /ربات به نسخه v2\.9\.0 به‌روزرسانی شد/);
     assert.match(delivered[0].text, /\/start/);
-    assert.match(delivered[1].text, /bot has been updated to v2\.8\.0/);
-    assert.match(delivered[2].text, /Bot wurde auf v2\.8\.0 aktualisiert/);
+    assert.match(delivered[1].text, /bot has been updated to v2\.9\.0/);
+    assert.match(delivered[2].text, /Bot wurde auf v2\.9\.0 aktualisiert/);
     const notice = await db.getDeploymentNotice(D, 'version-2026-12-12');
     assert.equal(notice.status, 'done');
     // A second cron tick for the same Worker version must not send duplicate notices.
@@ -594,7 +672,7 @@ test('each Worker version queues a one-time deployment notice in each user langu
   } finally { D.close(); }
 });
 
-test('v2.8 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
+test('v2.9 release metadata creates a versioned draft and one admin review reminder per deployment', async () => {
   const D = sqliteD1();
   try {
     await ensureSchema(D);
@@ -603,19 +681,31 @@ test('v2.8 release metadata creates a versioned draft and one admin review remin
       delivered.push({ chatId, text, extra });
       return { message_id: 7000 + delivered.length };
     } } };
-    const env = { DB: D, ADMIN_ID: '99', CF_VERSION_METADATA: { id: 'worker-version-v2-7' } };
-    await seats.deliveryTick(bot, env);
+    await db.upsertUser(D, 99, 'admin', 'Admin');
+    await db.updateUser(D, 99, { lang: 'en' });
+    const env = { DB: D, ADMIN_ID: '99,99', CF_VERSION_METADATA: { id: 'worker-version-v2-7' } };
+    await Promise.all([seats.deliveryTick(bot, env), seats.deliveryTick(bot, env)]);
     const reminder = delivered.find(x => x.chatId === 99);
     assert.ok(reminder, 'admin receives a private release reminder');
-    assert.match(reminder.text, /Strenger Lehrer v2\.8\.0 deployed/);
+    assert.equal(delivered.filter(x => x.chatId === 99).length, 1, 'overlapping cron runs and duplicate ADMIN_ID values must not duplicate reminders');
+    assert.deepEqual(seats.adminIds(env), [99], 'configured admin IDs are deduplicated');
+    await db.setState(D, 0, 'release_admin_notice_old-worker-version_99', '7999');
+    const pendingReminders = await db.getReleaseReminderStates(D, 99);
+    assert.equal(pendingReminders.length, 2, 'release reminder lookup includes stale notices for this admin only');
+    assert.ok(pendingReminders.every(x => x.key.endsWith('_99')));
+    await db.setState(D, 0, pendingReminders[0].key, 'opened');
+    assert.equal((await db.getReleaseReminderStates(D, 99)).length, 1, 'opened notices are no longer treated as pending');
+    assert.equal(await db.claimState(D, 0, pendingReminders[0].key, 'sending:9999999999', 180), false,
+      'opening a reminder keeps the idempotency marker and prevents it being resent');
+    assert.match(reminder.text, /Strenger Lehrer v2\.9\.0 deployed/);
     assert.match(reminder.text, /not been published automatically/);
     const drafts = await db.listAnnouncementDrafts(D, 10);
     const draft = drafts.find(x => x.slug === 'release-worker-version-v2-7');
     assert.ok(draft, 'deployment creates an editable release draft');
-    assert.match(draft.title, /v2\.8\.0/);
-    assert.match(draft.text, /نسخه ربات: v2\.8\.0/);
+    assert.match(draft.title, /v2\.9\.0/);
+    assert.match(draft.text, /نسخه ربات: v2\.9\.0/);
     assert.match(draft.text, /Strenger Lehrer/);
-    assert.match(draft.text, /دستور \/translate/);
+    assert.match(draft.text, /\/translate/);
     assert.doesNotMatch(draft.text, /پنل ادمین|گزارش مکالمات|CSV|بکاپ|لاگ مدیریتی/i);
     const button = reminder.extra.reply_markup.inline_keyboard[0][0];
     assert.equal(button.callback_data, `a:annopen:${draft.id}`);
@@ -625,12 +715,12 @@ test('v2.8 release metadata creates a versioned draft and one admin review remin
 });
 
 test('v2.8 channel announcement footer always stamps the current version without duplicating old footer', () => {
-  const first = withVersionFooter('<b>سلام!</b>', '2.8.0');
-  assert.match(first, /نسخه ربات: v2\.8\.0/);
-  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.8.0');
+  const first = withVersionFooter('<b>سلام!</b>', '2.9.0');
+  assert.match(first, /نسخه ربات: v2\.9\.0/);
+  const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.9.0');
   assert.equal((second.match(/نسخه ربات:/g) || []).length, 1);
-  assert.match(second, /نسخه ربات: v2\.8\.0/);
-  assert.equal(APP_VERSION, '2.8.0');
+  assert.match(second, /نسخه ربات: v2\.9\.0/);
+  assert.equal(APP_VERSION, '2.9.0');
 });
 
 test('v2.6 AI conversation logs distinguish AI Support, report revisions and dictionary exchanges', async () => {
@@ -671,14 +761,19 @@ test('v2.6 report revisions and dictionary translations are included in the down
   const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
   const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
   const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  const policy = await readFile(new URL('../assets/rules-bilingual.html', import.meta.url), 'utf8');
   assert.match(learning, /feature: preserveOriginal \? 'report_revision_followup' : 'report_revision'/);
   assert.match(learning, /feature: 'dictionary'/);
   assert.match(learning, /feature: 'report_translation'/);
   assert.match(learning, /feature: 'report_vocabulary'/);
   assert.match(privateSource, /Download Chatbot Logs \(CSV\)/);
   assert.match(privateSource, /feature.*question.*answer/s);
-  assert.match(i18n, /Privacy note: your draft, AI revision and translation may be stored/);
-  assert.match(i18n, /متن اولیه، نسخه اصلاح‌شده هوش مصنوعی و ترجمه ممکن است/);
+  assert.match(i18n, /rules_pdf_intro/);
+  assert.doesNotMatch(i18n, /Privacy note: your draft, AI revision and translation may be stored/);
+  assert.match(policy, /Your Telegram numeric user ID, first name, username and selected language/);
+  assert.match(policy, /Questions and answers from AI Support/);
+  assert.match(policy, /up to <b>two years from the date they are created<\/b>/);
+  assert.match(policy, /active bot or group ban may be retained while that restriction remains active/);
 });
 
 test('v2.6 announcement preview and publishing both apply the version footer', async () => {
@@ -873,7 +968,7 @@ test('AI Support logs are exported through an admin-only CSV action', async () =
 });
 
 
-test('v2.7 group translation accepts replies and inline word/phrase arguments in the user language', async () => {
+test('v2.9 group translation accepts replies and returns Persian plus English', async () => {
   assert.deepEqual(extractTranslationSource({ message_id: 50, reply_to_message: { message_id: 44, text: 'Guten Morgen' } }, ''), {
     text: 'Guten Morgen', messageId: 44, isReply: true,
   });
@@ -890,7 +985,7 @@ test('v2.7 group translation accepts replies and inline word/phrase arguments in
 
   const source = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
   assert.match(source, /bot\.command\('translate'/);
-  assert.match(source, /ai\.translateMessage\(env, source\.text, targetLang\)/);
+  assert.match(source, /ai\.translateMessageBoth\(env, source\.text\)/);
   assert.match(source, /feature: 'group_translation'/);
   assert.match(source, /📚 \/dictionary/);
   assert.match(source, /bot\.callbackQuery\(\/\^gdict:/);
@@ -898,67 +993,14 @@ test('v2.7 group translation accepts replies and inline word/phrase arguments in
   assert.match(source, /source\.text\.length <= 120/);
 });
 
-test('group translation discloses AI processing and admin-visible logs before first use', async () => {
-  for (const lang of ['en', 'de', 'fa']) {
-    const notice = t(lang, 'translate_privacy_notice');
-    assert.match(notice, /AI|KI|هوش مصنوعی/i);
-    assert.match(notice, /admin|Admin|ادمین/i);
-    assert.match(notice, /\/translate/);
-  }
-
-  const D = sqliteD1();
-  try {
-    await ensureSchema(D);
-    let aiCalls = 0;
-    let nextMessageId = 700;
-    const replies = [];
-    const commands = new Map();
-    const bot = {
-      command: (name, handler) => commands.set(name, handler),
-      callbackQuery: () => {},
-      api: { deleteMessage: async () => true },
-    };
-    const env = {
-      DB: D,
-      AI_PROVIDER_ORDER: 'cloudflare',
-      AI: { run: async () => {
-        aiCalls++;
-        return { response: { translation: 'Good morning' } };
-      } },
-    };
-    const helpers = {
-      gate: async () => null,
-      show: async () => {},
-      showMenu: async () => {},
-      isAdmin: () => false,
-      refreshDailyStatus: async () => {},
-      scheduleDelete: async () => {},
-      sendTemporary: async (ctx, text, extra) => ctx.reply(text, extra),
-      adminIds: () => [],
-    };
-    registerLearning(bot, env, helpers);
-    const ctx = {
-      from: { id: 7001, username: 'learner', first_name: 'Learner', language_code: 'en' },
-      chat: { id: -1007001, type: 'supergroup' },
-      message: { message_id: 700, text: '/translate Guten Morgen' },
-      match: 'Guten Morgen',
-      reply: async (text, extra) => {
-        replies.push({ text, extra });
-        return { message_id: ++nextMessageId };
-      },
-      api: { deleteMessage: async () => true },
-    };
-
-    await commands.get('translate')(ctx);
-    assert.equal(aiCalls, 0, 'the first command must disclose privacy before sending source text to AI');
-    assert.match(replies[0].text, /configured AI provider/i);
-    assert.equal(await db.getState(D, 0, 'group_translate_privacy_notice_7001'), '1');
-
-    await commands.get('translate')(ctx);
-    assert.equal(aiCalls, 1);
-    assert.ok(replies.some(x => String(x.text).includes('Good morning')));
-    assert.equal(await db.countAiSupportLogs(D), 1);
-  } finally { D.close(); }
+test('group translation uses the one-time consent gate without a feature-level privacy popup', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(learning, /translate_privacy_notice|group_translate_privacy_notice/);
+  assert.doesNotMatch(i18n, /translate_privacy_notice/);
+  assert.match(learning, /if \(!hasCurrentConsent\(user\) \|\| await db\.isBotAccessBanned/);
+  assert.match(learning, /feature: 'group_translation'/);
+  assert.match(learning, /addAiSupportLog\(env\.DB/);
 });
 
 test('word-selection parser accepts Persian and Arabic digits and separators', () => {
@@ -966,6 +1008,7 @@ test('word-selection parser accepts Persian and Arabic digits and separators', (
   assert.deepEqual(normalizeWordSelectionInput('٢;٤'), ['2', '4']);
   assert.deepEqual(normalizeWordSelectionInput('1 3'), ['1', '3']);
   assert.deepEqual(normalizeWordSelectionInput('2, die Entscheidung'), ['2', 'die Entscheidung']);
+  assert.deepEqual(normalizeWordSelectionInput('ganz andere Hausnummer, auf jeden Fall\nEntscheidung'), ['ganz andere Hausnummer', 'auf jeden Fall', 'Entscheidung']);
 });
 
 
@@ -1026,13 +1069,11 @@ test('v2.4.1 report start shows the current theme and prompt together', async ()
   assert.match(start[1], /parse_mode: 'HTML'/);
 });
 
-test('v2.4.1 mandatory channel onboarding is bilingual in English and Persian', async () => {
+test('v2.4.1 channel onboarding follows the language selected by the user', async () => {
   const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
-  const i18n = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
-  assert.match(privateSource, /t\(user\.lang, 'channel_join_bilingual'\)/);
-  assert.match(privateSource, /t\(user\.lang, 'channel_not_joined_bilingual'\)/);
-  assert.match(i18n, /channel_join_bilingual:[\s\S]*?Join our announcements channel[\s\S]*?برای استفاده از ربات/);
-  assert.match(i18n, /channel_not_joined_bilingual:[\s\S]*?You have not joined[\s\S]*?هنوز عضو کانال/);
+  assert.match(privateSource, /t\(user\.lang, 'channel_join_title'\)/);
+  assert.match(privateSource, /t\(user\.lang, 'channel_join_text'\)/);
+  assert.doesNotMatch(privateSource, /channel_join_bilingual|channel_not_joined_bilingual/);
 });
 
 
@@ -1078,7 +1119,7 @@ test('v2.5 Change level is in Settings and its picker returns to Settings', asyn
 });
 
 
-test('v2.5.1 dictionary suggestions use button state with a strict five-word total', () => {
+test('v2.9 report dictionary suggestions support up to ten selected/custom words', () => {
   const state = {
     report_text: 'Ich möchte mich entscheiden und auf jeden Fall mehr lernen.',
     vocabulary: [
@@ -1105,7 +1146,7 @@ test('v2.5.1 dictionary suggestions use button state with a strict five-word tot
   assert.equal(custom.state.selected.length + custom.state.custom.length, 3);
 });
 
-test('v2.5.1 custom dictionary words must occur in the report and cannot exceed five total', () => {
+test('v2.9 custom dictionary words must occur in the report and cannot exceed ten total', () => {
   const state = {
     report_text: 'Ich lerne Deutsch und arbeite jeden Tag. Morgen gehe ich spazieren und koche am Abend.',
     vocabulary: [{ german: 'Deutsch' }, { german: 'jeden Tag' }],
@@ -1115,7 +1156,12 @@ test('v2.5.1 custom dictionary words must occur in the report and cannot exceed 
   const invalid = addCustomReportWords(state, ['nicht vorhanden']);
   assert.equal(invalid.ok, false);
   assert.equal(invalid.reason, 'not_in_report');
-  const overLimit = addCustomReportWords(state, ['Morgen gehe ich', 'spazieren', 'am Abend']);
+  const full = {
+    ...state,
+    selected: [0, 1],
+    custom: ['arbeite', 'Morgen', 'gehe', 'ich', 'spazieren', 'und', 'koche', 'am'],
+  };
+  const overLimit = addCustomReportWords(full, ['Abend']);
   assert.equal(overLimit.ok, false);
   assert.equal(overLimit.reason, 'max');
 });
@@ -1237,7 +1283,7 @@ test('v2.6 official Strenger Lehrer brand is used in bot prompts and release dra
   }
   assert.match(ai, /Strenger Lehrer/);
   assert.match(seatsSource, /Strenger Lehrer \$\{versionLabel\} deployed/);
-  assert.match(release, /APP_VERSION = '2\.8\.0'/);
+  assert.match(release, /APP_VERSION = '2\.9\.0'/);
 });
 
 
@@ -1400,6 +1446,174 @@ test('announcement preview and publish both use the draft historical version', a
   assert.match(source, /listAnnouncementDrafts\(env\.DB, 10\)/);
   assert.match(source, /allDrafts\.slice\(0, 5\)/);
   assert.match(source, /Showing the 5 most recent drafts/);
+});
+
+test('v2.8.1 bilingual PDF consent is versioned, localized, and withdrawal requires typed confirmation', async () => {
+  const policy = await readFile(new URL('../assets/rules-bilingual.html', import.meta.url), 'utf8');
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  const indexSource = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const bytes = rulesPdfBytes();
+  assert.equal(String.fromCharCode(...bytes.slice(0, 5)), '%PDF-');
+  assert.ok(policy.indexOf('ENGLISH VERSION') < policy.indexOf('نسخه فارسی'), 'English appears before Persian');
+  assert.match(policy, /Your Telegram numeric user ID, first name, username and selected language/);
+  assert.match(policy, /Your group memberships, group participation and interactions with bot features/);
+  assert.match(policy, /Reports you submit, report history, streaks, quiz participation and results/);
+  assert.match(policy, /Questions and answers from AI Support/);
+  assert.match(policy, /up to <b>two years from the date they are created<\/b>/);
+  assert.match(policy, /https:\/\/t\.me\/strengerlehrerchannel/);
+  assert.match(privateSource, /replyWithDocument\(document/);
+  assert.match(privateSource, /consent_version: RULES_VERSION/);
+  assert.match(privateSource, /consented_at: consentedAt/);
+  assert.match(privateSource, /text\.normalize\('NFKC'\)\.trim\(\) !== expected\.normalize\('NFKC'\)\.trim\(\)/);
+  assert.match(indexSource, /hasCurrentConsent\(user\)/);
+  assert.match(indexSource, /closeDueReportComprehensionQuizzes\(bot, env\.DB\)/);
+  assert.equal((indexSource.match(/closeDueReportComprehensionQuizzes\(bot, env\.DB\)/g) || []).length, 2);
+  assert.equal(RULES_VERSION, '2026-12-13-rules-1');
+  for (const lang of ['en', 'de', 'fa']) {
+    assert.ok(t(lang, 'rules_pdf_intro').length > 40);
+    assert.ok(t(lang, 'rules_pdf_caption').length > 10);
+    assert.ok(WITHDRAWAL_PHRASES[lang].length > 20);
+  }
+  assert.equal(hasCurrentConsent({ rules_ok: 1, consent_version: RULES_VERSION, consent_withdrawn_at: null }), true);
+  assert.equal(hasCurrentConsent({ rules_ok: 1, consent_version: 'old', consent_withdrawn_at: null }), false);
+  assert.equal(hasCurrentConsent({ rules_ok: 1, consent_version: RULES_VERSION, consent_withdrawn_at: 123 }), false);
+  assert.deepEqual(Object.keys(LANGS).sort(), ['de', 'en', 'fa']);
+});
+
+test('v2.9 adds typed-answer storage to an existing comprehension table without deleting old answers', async () => {
+  const D = sqliteD1();
+  try {
+    await D.prepare(`CREATE TABLE report_comprehension_answers (
+      quiz_id INTEGER NOT NULL, user_id INTEGER NOT NULL, question_index INTEGER NOT NULL,
+      selected_index INTEGER NOT NULL, is_correct INTEGER NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (quiz_id, user_id, question_index)
+    )`).run();
+    await D.prepare(`INSERT INTO report_comprehension_answers
+      (quiz_id,user_id,question_index,selected_index,is_correct,created_at)
+      VALUES (1,2,0,1,1,100)`).run();
+    await ensureSchema(D);
+    const columns = (await D.prepare('PRAGMA table_info(report_comprehension_answers)').all()).results;
+    assert.ok(columns.some(column => column.name === 'answer_text'));
+    const old = await D.prepare('SELECT selected_index, answer_text FROM report_comprehension_answers WHERE quiz_id=1 AND user_id=2').first();
+    assert.equal(old.selected_index, 1);
+    assert.equal(old.answer_text, null);
+  } finally { D.close(); }
+});
+
+test('v2.9 upgrades an already-open legacy comprehension quiz to typed answers on first open', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const legacy = [0, 1, 2].map(i => ({
+      question: `Frage ${i + 1}?`, options: ['A', 'B', 'C', 'D'], correct_index: 2,
+    }));
+    const quiz = await db.createReportComprehensionQuiz(D, {
+      report_id: 650, chat_id: -100650, report_date: '2026-12-13', author_user_id: 1,
+      questions: legacy, created_at: 100, closes_at: 9999999999,
+    });
+    const typed = legacy.map(question => ({
+      question: question.question, expected_answer: question.options[question.correct_index], accepted_answers: [],
+    }));
+    await db.updateReportComprehensionQuestions(D, quiz.id, typed);
+    const upgraded = await db.getReportComprehensionQuiz(D, quiz.id);
+    const parsed = JSON.parse(upgraded.questions_json);
+    assert.equal(parsed[0].expected_answer, 'C');
+    assert.equal('options' in parsed[0], false);
+  } finally { D.close(); }
+});
+
+test('v2.9 typed report comprehension stores answers, excludes the report author from the leaderboard, and closes at midnight', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const now = Math.floor(Date.now() / 1000);
+    const questions = [0, 1, 2].map(i => ({
+      question: `Frage ${i + 1}?`, expected_answer: `Antwort ${i + 1}`,
+      accepted_answers: [`Die Antwort ${i + 1}`],
+    }));
+    const quiz = await db.createReportComprehensionQuiz(D, {
+      report_id: 501, chat_id: -100501, report_date: '2026-12-13', author_user_id: 1,
+      questions, created_at: now - 60, closes_at: now - 1,
+    });
+    await db.setReportComprehensionQuizMessage(D, quiz.id, 9501);
+
+    // The report author may answer, but must never appear in the public leaderboard.
+    await db.startReportComprehensionSession(D, quiz.id, { user_id: 1, first_name: 'Report author' }, now - 50);
+    for (let i = 0; i < 3; i++) {
+      const result = await db.addReportComprehensionTextAnswer(D, quiz.id, 1, i, `Antwort ${i + 1}`, true, now - 40 + i);
+      assert.equal(result.inserted, true);
+    }
+    const authorAnswers = await db.getReportComprehensionProgress(D, quiz.id, 1);
+    assert.equal(authorAnswers[0].answer_text, 'Antwort 1');
+
+    for (const [userId, name, correctCount] of [[11, 'Ada', 2], [22, 'Berta', 3]]) {
+      await db.startReportComprehensionSession(D, quiz.id, { user_id: userId, first_name: name }, now - 50);
+      for (let i = 0; i < 3; i++) {
+        const result = await db.addReportComprehensionTextAnswer(D, quiz.id, userId, i,
+          i < correctCount ? `Antwort ${i + 1}` : 'Falsche Antwort', i < correctCount, now - 40 + i);
+        assert.equal(result.inserted, true);
+      }
+      const duplicate = await db.addReportComprehensionTextAnswer(D, quiz.id, userId, 0, 'Antwort 1', true, now);
+      assert.equal(duplicate.inserted, false, 'a participant cannot answer the same question twice');
+    }
+    const leaderboard = await db.getReportComprehensionLeaderboard(D, quiz.id);
+    assert.deepEqual(leaderboard.map(x => [x.display_name, Number(x.correct)]), [['Berta', 3], ['Ada', 2]]);
+    assert.ok(!leaderboard.some(x => Number(x.user_id) === 1), 'the report author is excluded from the public leaderboard');
+
+    const edits = [];
+    const bot = { api: { editMessageText: async (...args) => { edits.push(args); return true; } } };
+    assert.equal(await closeDueReportComprehensionQuizzes(bot, D), 1);
+    assert.equal((await db.getReportComprehensionQuiz(D, quiz.id)).status, 'closed');
+    assert.equal(edits.length, 1);
+    assert.match(edits[0][2], /Berta.*3\/3 richtig/);
+    assert.match(edits[0][2], /Ada.*2\/3 richtig/);
+    assert.doesNotMatch(edits[0][2], /Report author/);
+    assert.deepEqual(edits[0][3].reply_markup, { inline_keyboard: [] });
+    assert.equal(await closeDueReportComprehensionQuizzes(bot, D), 0, 'a closed quiz is not edited repeatedly');
+  } finally { D.close(); }
+});
+
+test('v2.8.1 active group members refresh retention timestamps and inactive ban history expires', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const now = Math.floor(Date.now() / 1000);
+    await db.registerGroup(D, -10055, 'A2');
+    await db.addMember(D, -10055, 55, 'learner', '2020-01-01', 'Learner');
+    await D.prepare('UPDATE members SET last_seen_at = ? WHERE chat_id = ? AND user_id = ?').bind(now - 3 * 86400, -10055, 55).run();
+    assert.equal(await db.touchMemberLastSeen(D, -10055, 55, now), true);
+    const member = await D.prepare('SELECT last_seen_at FROM members WHERE chat_id = ? AND user_id = ?').bind(-10055, 55).first();
+    assert.equal(member.last_seen_at, now);
+    assert.equal(await db.touchMemberLastSeen(D, -10055, 55, now + 60), false, 'writes are throttled to once per 24 hours');
+    await db.banGroupMember(D, -10055, 77, 900, 'manual /kick');
+    await D.prepare('UPDATE group_bans SET is_active = 0, created_at = ? WHERE chat_id = ? AND user_id = ?').bind(now - 731 * 86400, -10055, 77).run();
+    await db.purgeExpiredPersonalRecords(D, now - 730 * 86400);
+    assert.equal(await db.getGroupBan(D, -10055, 77), null, 'inactive ban history is purged at the retention ceiling');
+  } finally { D.close(); }
+});
+
+test('v2.8.1 scheduled maintenance enforces the two-year ceiling for persistent personal logs', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const now = Math.floor(Date.now() / 1000);
+    const old = now - 731 * 86400;
+    const recent = now - 30 * 86400;
+    await db.addAiSupportLog(D, { user_id: 1, lang: 'en', question: 'old', answer: 'old', created_at: old });
+    await db.addAiSupportLog(D, { user_id: 1, lang: 'en', question: 'recent', answer: 'recent', created_at: recent });
+    await D.prepare("INSERT INTO analytics_events (event_name, user_id, properties, created_at) VALUES ('old', 1, '{}', ?), ('recent', 1, '{}', ?)")
+      .bind(old, recent).run();
+    await db.addGroqChatMessage(D, 1, 'user', 'current message');
+    const history = await db.getGroqChatHistory(D, 1);
+    history[0].timestamp = old * 1000;
+    await db.setState(D, 0, 'groq_chat_1', JSON.stringify(history));
+    await db.purgeExpiredPersonalRecords(D, now - 730 * 86400);
+    const logs = await db.getAiSupportLogs(D, 10);
+    assert.deepEqual(logs.map(x => x.question), ['recent']);
+    const events = await D.prepare('SELECT event_name FROM analytics_events ORDER BY event_name').all();
+    assert.deepEqual(events.results.map(x => x.event_name), ['recent']);
+    assert.deepEqual(await db.getGroqChatHistory(D, 1), []);
+  } finally { D.close(); }
 });
 
 test('v2.8 scheduled daily reports are isolated to registered Telegram groups, never channels', async () => {
@@ -1583,7 +1797,8 @@ test('v2.8 German UI requires a separate Persian/English translation preference'
     assert.match(prompt, /Translate the revised German report faithfully into Persian/);
     const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
     assert.match(learning, /const translationLang = lang === 'de'[\s\S]*user\.translation_lang/);
-    assert.match(learning, /translation_language_required/);
+    assert.match(learning, /ai\.translateMessageBoth\(env, source\.text\)/);
+    assert.doesNotMatch(learning, /translation_language_required/);
   const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
   assert.match(privateSource, /user\.lang === 'de' && !\['fa', 'en'\]\.includes\(user\.translation_lang\)/);
   } finally { D.close(); }
@@ -1680,5 +1895,87 @@ test('v2.8 moderation commands are group-admin-only and default rules/labels are
   assert.match(rules, /default monthly missed-report limit is 5 days/);
   assert.match(rules, /Exclusive groups are exempt/);
   assert.equal(t('en', 'b_help_guide'), '📖 Command guide');
-  assert.match(t('en', 'faq'), /saved in the database and may be reviewed by admins/);
+  assert.doesNotMatch(t('en', 'faq'), /saved in the database|reviewed by admins/i);
+  const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
+  assert.match(privateSource, /addAiSupportLog\(env\.DB/);
+});
+
+test('v2.8.1 global bot bans and idempotent claims are durable and recover stale send claims', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.setBotAccessBan(D, 4455, 900, 'global_access_ban');
+    assert.equal(await db.isBotAccessBanned(D, 4455), true);
+    assert.equal((await db.getBotAccessBan(D, 4455)).reason, 'global_access_ban');
+    assert.equal(await db.clearBotAccessBan(D, 4455, 900), true);
+    assert.equal(await db.isBotAccessBanned(D, 4455), false);
+
+    const claims = await Promise.all(Array.from({ length: 12 }, () => db.claimState(D, 0, 'release_notice_once', `sending:${Math.floor(Date.now() / 1000)}`, 180)));
+    assert.equal(claims.filter(Boolean).length, 1, 'only one concurrent worker can claim the notice');
+    await db.setState(D, 0, 'release_notice_stale', 'sending:1');
+    assert.equal(await db.claimState(D, 0, 'release_notice_stale', `sending:${Math.floor(Date.now() / 1000)}`, 1), true,
+      'a crashed sending reservation can be reclaimed after its TTL');
+  } finally { D.close(); }
+});
+
+test('v2.9 AI comprehension generator validates three German open-ended questions without options', async () => {
+  const questions = [0, 1, 2].map(i => ({
+    question: `Warum ging Person ${i + 1} nach Hause?`,
+    expected_answer: 'Weil es spät war.',
+    accepted_answers: ['Es war schon spät.'],
+  }));
+  const env = {
+    AI_PROVIDER_ORDER: 'cloudflare',
+    AI: { run: async (_model, input) => {
+      assert.match(input.messages[0].content, /OPEN-ENDED/);
+      assert.doesNotMatch(input.messages[0].content, /\"options\"\\s*:|correct_index|four answer choices/);
+      return { response: { questions } };
+    } },
+  };
+  const result = await ai.generateComprehensionQuiz(env, 'Der Bericht beschreibt einen normalen Tag in Berlin.');
+  assert.equal(result.questions.length, 3);
+  assert.equal(result.questions[2].expected_answer, 'Weil es spät war.');
+  assert.equal('options' in result.questions[0], false);
+  assert.equal(result.provider, 'cloudflare');
+});
+
+test('v2.9 private comprehension UI uses typed answers instead of option buttons', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  assert.match(learning, /comprehension_answer_prompt/);
+  assert.match(learning, /Comprehension answers are always typed/);
+  assert.doesNotMatch(learning, /question\.options\.forEach/);
+  assert.match(learning, /updateReportComprehensionQuestions/);
+});
+
+test('v2.9 typed comprehension grading accepts exact answers and semantically checks paraphrases', async () => {
+  const question = { question: 'Warum ging er nach Hause?', expected_answer: 'Weil es spät war.', accepted_answers: [] };
+  assert.equal((await ai.gradeComprehensionAnswer({}, question, 'Weil es spät war.')).correct, true);
+  let calls = 0;
+  const env = { AI_PROVIDER_ORDER: 'cloudflare', AI: { run: async () => {
+    calls++;
+    return { response: { correct: true, feedback: 'Gut umschrieben.' } };
+  } } };
+  const result = await ai.gradeComprehensionAnswer(env, question, 'Er ging nach Hause, da es schon spät geworden war.');
+  assert.equal(result.correct, true);
+  assert.equal(calls, 1);
+});
+
+test('v2.8.1 dictionary output preserves the entered word and displays Persian plus English', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  const translations = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
+  assert.match(learning, /translation\.word = headword/);
+  assert.match(learning, /dictionary_entry/);
+  assert.match(translations, /🇩🇪 Original: <b>\{word\}<\/b>/);
+  assert.match(translations, /🇮🇷 Persian: \{fa\}/);
+  assert.match(translations, /🇬🇧 English: \{en\}/);
+});
+
+test('v2.8.1 every report, reminder and seat invite verifies the Telegram destination is a group', async () => {
+  const learning = await readFile(new URL('../src/learning.js', import.meta.url), 'utf8');
+  const seatsSource = await readFile(new URL('../src/seats.js', import.meta.url), 'utf8');
+  assert.match(learning, /A stale v2\.7 channel membership must never become a report destination/);
+  assert.match(learning, /getChat\(group\.chat_id\)/);
+  assert.match(learning, /getChat\(group\.chat_id\)[\s\S]*?\['group', 'supergroup'\]/);
+  assert.match(seatsSource, /getChat\(g\.chat_id\)[\s\S]*?\['group', 'supergroup'\]/);
+  assert.match(seatsSource, /Skipping reminders for unverified chat/);
 });

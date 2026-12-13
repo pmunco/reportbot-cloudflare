@@ -4,12 +4,13 @@ import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import { registerPrivate } from './private.js';
-import { registerLearning, postDailyThemes } from './learning.js';
+import { registerLearning, postDailyThemes, closeDueReportComprehensionQuizzes } from './learning.js';
 import { replaceMessage } from './replace.js';
 import { refreshDailyStatus, postDailyReports } from './status.js';
 import { ensureSchema } from './schema.js';
 import { cleanupChatMessages, cleanupDueMessages } from './message-cleanup.js';
 import { t } from './i18n.js';
+import { hasCurrentConsent } from './consent.js';
 
 const RETENTION_DAYS = 120; // reports kept for streaks
 
@@ -30,6 +31,8 @@ async function cleanup(database) {
   await db.deleteOldReports(database, cutoff);
   await db.deleteOldEvents(database, seats.nowSec() - 14 * 86400);
   await db.deleteOldTranslationUsageEvents(database, Date.now() - 86400000);
+  const twoYearsAgo = DateTime.now().setZone(logic.TEHRAN).minus({ years: 2 });
+  await db.purgeExpiredPersonalRecords(database, Math.floor(twoYearsAgo.toSeconds()), twoYearsAgo.toISODate());
 }
 
 /**
@@ -83,6 +86,23 @@ function createBot(env, executionCtx = null) {
     await next();
   });
 
+  bot.use(async (ctx, next) => {
+    if (!ctx.from || seats.isAdminId(env, ctx.from.id)) return next();
+    let banned = false;
+    try { banned = await db.isBotAccessBanned(env.DB, ctx.from.id); }
+    catch (e) { console.error('global access-ban check failed', e?.message || e); return next(); }
+    if (!banned) return next();
+    const user = await db.getUser(env.DB, ctx.from.id).catch(() => null);
+    const key = user?.consent_withdrawn_at ? 'consent_withdrawn_blocked' : 'bot_access_banned';
+    if (ctx.callbackQuery) {
+      await ctx.answerCallbackQuery({ text: t(user?.lang || 'en', key), show_alert: true }).catch(() => {});
+    } else if (ctx.chat?.type === 'private') {
+      await ctx.reply(t(user?.lang || 'en', key)).catch(() => {});
+    } else if (ctx.message) {
+      await ctx.deleteMessage().catch(() => {});
+    }
+  });
+
   // send a group message; the previous one of the same kind in that chat is deleted
   const say = (ctx, key, text, extra) =>
     replaceMessage(ctx.api, env.DB, ctx.chat.id, key, () => ctx.reply(text, extra));
@@ -130,7 +150,17 @@ function createBot(env, executionCtx = null) {
     gate: async (ctx) => {
       const user = await db.getUser(env.DB, ctx.from.id);
       if (!user) return null;
-      if (!user.lang || !user.rules_ok) return null;
+      if (user.consent_withdrawn_at) { await ctx.reply(t(user.lang || 'en', 'consent_withdrawn_blocked')).catch(() => {}); return null; }
+      if (!hasCurrentConsent(user)) {
+        const username = String(bot.botInfo?.username || env.BOT_USERNAME || '').replace(/^@/, '');
+        const link = username ? `https://t.me/${username}?start=consent` : null;
+        await ctx.reply(t(user.lang || 'en', 'onboarding_required'), link ? { reply_markup: new InlineKeyboard().url(t(user.lang || 'en', 'b_open_bot'), link) } : {}).catch(() => {});
+        return null;
+      }
+      if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) {
+        await ctx.reply(t('de', 'translation_language_required')).catch(() => {});
+        return null;
+      }
       try {
         const member = await ctx.api.getChatMember(env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL, user.user_id);
         if (!['member', 'administrator', 'creator'].includes(member.status)) return null;
@@ -407,6 +437,25 @@ ${htmlEscape(e?.description || e)}`);
     if (!wasIn && isIn && (newS === 'member' || newS === 'restricted')) {
       if (user.is_bot) return;
 
+      if (await db.isBotAccessBanned(env.DB, user.id)) {
+        try { await ctx.api.banChatMember(chat.id, user.id); } catch {}
+        await db.removeMember(env.DB, chat.id, user.id).catch(() => {});
+        return;
+      }
+      const consentUser = await db.getUser(env.DB, user.id).catch(() => null);
+      if (!hasCurrentConsent(consentUser)) {
+        const username = String(bot.botInfo?.username || env.BOT_USERNAME || '').replace(/^@/, '');
+        const link = username ? `https://t.me/${username}?start=consent` : null;
+        const promptKey = `consent_join_prompt_${user.id}`;
+        if (await db.getState(env.DB, chat.id, promptKey) !== '1') {
+          await ctx.api.sendMessage(chat.id,
+            `📜 ${userMention(user.id, user.first_name || user.username)} — please open the bot and send /start to read and accept the rules before using its learning features.`,
+            link ? { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('Open bot', link) } : { parse_mode: 'HTML' }).catch(() => {});
+          await db.setState(env.DB, chat.id, promptKey, '1');
+        }
+        return;
+      }
+
       if (await db.isGroupMemberBanned(env.DB, chat.id, user.id)) {
         try { await ctx.api.banChatMember(chat.id, user.id); }
         catch (e) { await seats.notifyAdmins(bot, env, `⚠️ A manually banned member rejoined group <code>${chat.id}</code>, but I could not re-ban them: ${htmlEscape(e?.description || e)}`, { parse_mode: 'HTML' }); }
@@ -508,6 +557,22 @@ ${htmlEscape(e?.description || e)}`);
       return;
     }
 
+    const consentUser = await db.getUser(env.DB, ctx.from.id).catch(() => null);
+    if (!hasCurrentConsent(consentUser)) {
+      const promptKey = `consent_join_prompt_${ctx.from.id}`;
+      if (await db.getState(env.DB, chatId, promptKey) !== '1') {
+        const username = String(bot.botInfo?.username || env.BOT_USERNAME || '').replace(/^@/, '');
+        const link = username ? `https://t.me/${username}?start=consent` : null;
+        await ctx.reply('Please open the bot in a private chat and send /start to read and accept the rules before using its learning features.',
+          link ? { reply_markup: new InlineKeyboard().url('Open bot', link) } : {}).catch(() => {});
+        await db.setState(env.DB, chatId, promptKey, '1');
+      }
+      return;
+    }
+
+    // Keep active learners from being mistaken for abandoned memberships by the two-year retention job.
+    await db.touchMemberLastSeen(env.DB, chatId, ctx.from.id, seats.nowSec()).catch(e => console.warn('member activity timestamp failed', e?.message || e));
+
     // register group + member once per warm instance, in one DB round trip
     const key = `${chatId}:${ctx.from.id}`;
     if (!seen.has(key)) {
@@ -566,6 +631,7 @@ export default {
     await ensureSchema(env.DB);
     const bot = seats.cronBot(Bot, env);
     if (event.cron === '30 20 * * *') {          // 00:00 Tehran
+      try { await closeDueReportComprehensionQuizzes(bot, env.DB); } catch (e) { console.error('closeDueReportComprehensionQuizzes failed', e); }
       try { await seats.clearPreviousDayReminders(bot, env); } catch (e) { console.error('clearPreviousDayReminders failed', e); }
       try { await postDailyReports(bot, env.DB, env.ANNOUNCE_CHANNEL_ID || seats.ANNOUNCE_CHANNEL); } catch (e) { console.error('postDailyReports failed', e); }
       try { await postDailyThemes(bot, env); } catch (e) { console.error('postDailyThemes failed', e); }
@@ -573,6 +639,7 @@ export default {
       try { await cleanup(env.DB); } catch (e) { console.error('cleanup failed', e); }
       try { await seats.sendAdminSummary(bot, env); } catch (e) { console.error('sendAdminSummary failed', e); }
     } else if (event.cron === '* * * * *') {     // every minute
+      try { await closeDueReportComprehensionQuizzes(bot, env.DB); } catch (e) { console.error('closeDueReportComprehensionQuizzes failed', e); }
       try { await seats.expireInvites(bot, env); } catch (e) { console.error('expireInvites failed', e); }
       for (const l of Object.keys(seats.LEVELS)) {
         try { await seats.fillSeats(bot, env, l); } catch (e) { console.error(`fillSeats ${l} failed`, e); }

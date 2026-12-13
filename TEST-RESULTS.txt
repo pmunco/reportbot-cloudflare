@@ -1,34 +1,26 @@
-Strenger Lehrer v2.8.0 — Test Results
+Strenger Lehrer v2.9.0 — Test Results
+====================================
 
-Runtime: Node.js v22.16.0
-Regression tests: 93 passed, 0 failed
-JavaScript syntax checks: 16 passed, 0 failed
-Module import smoke test: 14 modules passed
+Automated regression suite: 112/112 passed.
+JavaScript syntax checks: all source, test and script files passed node --check.
+Source module imports: 16/16 passed.
+SQLite D1 tests: additive typed-answer migration, legacy answer preservation, typed answer persistence, author exclusion from leaderboard, and midnight closure passed.
+Translation dictionary duplicate scan: 217 top-level keys, zero duplicates.
 
-The regression suite uses a local SQLite/D1-compatible adapter and mocked Telegram/AI responses. The grammy and luxon packages were represented by temporary test-only stubs in this verification environment because a clean npm ci attempt timed out. The stubs are excluded from the release ZIP. A clean npm ci and npm test with the real dependencies are required on the deployment machine before deployment.
+Coverage added for this release:
+- Open-ended German comprehension questions with typed answers and semantic AI grading.
+- Report authors can participate but are excluded from the public leaderboard.
+- Existing open multiple-choice comprehension records are converted to typed-answer questions on first open.
+- AI feedback idioms are included in vocabulary suggestions; comma/newline input and the ten-word cap are tested.
+- Dictionary moderation includes approve/reject/check-later/edit actions and idiom extraction from translated sentences.
+- Report preview uses Telegram monospace preformatted markup for one-tap copy.
+- Rules PDF acceptance cleanup and release reminder cleanup are checked.
+- /translate returns and logs both Persian and English translations.
+- Duplicate translation keys remain prohibited.
 
-New v2.8.0 coverage:
-- Reproduced the announcement-channel incident: a channel had been populated with subscriber rows by the old unguarded chat_member handler and was eligible for the generic daily-report loop.
-- Channel membership updates are ignored; scheduled daily reports use only registered level groups and verify Telegram chat type before sending. Legacy announcement-channel membership rows and the stale bot-generated daily-status post are removed; failed message deletion remains queued for retry.
-- Exclusive-group daily reports continue to publish in the exclusive group, with the grid built from that group's own member/report history. The regression test includes a five-day report streak and verifies it is preserved.
-- Manual per-group /kick bans are persisted in D1, active invite links are revoked, queue entries are removed, rejoin attempts are blocked, and /unban clears the ban without automatically issuing a new link.
-- Queue lookup skips members banned from the destination group. A group with no eligible queued members no longer blocks the next group at the same level.
-- German UI onboarding requires a separate Persian/English translation preference. The choice persists across UI-language changes; report revision and group /translate use the stored preference while bot explanations remain in German.
-- FAQ includes ten localized beginner questions, an AI Support button first, and an Ask your question button. Selecting a question sends it through AI Support. The exact question and displayed answer are stored in ai_support_logs; the bot withholds the answer and alerts admins if the audit write fails.
-- AI chat audit logs, dictionary suggestions, group bans and analytics survive repeated additive schema initialization and are included in database backups.
-- Announcements navigation has exactly three actions; the drafts view shows five latest items without deleting older saved drafts.
-- Rules were clarified and Help guide was renamed Command guide. Regular users do not see admin-only commands in the command guide.
+Environment limitation:
+- npm ci --ignore-scripts --no-audit --no-fund timed out in this environment.
+- The regression suite and module-import smoke test were therefore run with temporary test-only grammY and Luxon stubs. These stubs are not included in the release archive.
+- A real Wrangler/esbuild bundle, live Telegram integration, Cloudflare AI integration and production deployment were not run here. Run npm ci and npm test on the deployment machine before deploying.
 
-Previously verified v2.7.2 coverage retained:
-- Private-user and group broadcasts stop at the first Telegram 429 and resume at the same recipient/group without resending successful later recipients.
-- Concurrent group-translation quota reservations are atomic under the existing 10/minute, 50/hour and 200/day limits.
-- Existing v2.7 JSON translation counters migrate once; translation usage events are included in backups and pruned after 24 hours.
-- Announcement drafts currently marked posting are protected from retention cleanup.
-- First-use group translation displays the localized privacy notice before source text is processed or logged.
-
-Database changes are additive: users.translation_lang, group_bans and analytics_events, plus their indexes. The existing Cloudflare D1 binding/database ID is unchanged. No DROP TABLE, remote database reset, provider migration or production deployment was performed.
-
-Verification limitations:
-- npm ci --ignore-scripts --no-audit --no-fund timed out in this environment. Temporary test-only grammy/luxon stubs were restored after the attempt and are excluded from the release ZIP. Run npm ci and npm test with Node.js 22.13 or newer on the deployment machine.
-- Tests use a local SQLite/D1-compatible adapter and mocked AI/Telegram APIs. They do not prove live Cloudflare D1 quotas, Telegram permissions, real AI provider credentials or production channel delivery.
-- No production D1 data was accessed or changed; no deployment was run.
+No production D1 database was accessed or changed, no remote database was reset, and no Cloudflare deployment was performed.

@@ -8,10 +8,11 @@ const TABLES = [
   'bot_state', 'support_messages', 'broadcasts', 'group_broadcasts', 'deployment_notices', 'announcement_drafts',
   'report_drafts', 'dictionary_suggestions', 'quiz_questions', 'quiz_answers', 'themes',
   'report_word_batches', 'ai_support_logs', 'translation_usage_events',
-  'group_bans', 'analytics_events',
+  'group_bans', 'analytics_events', 'bot_access_bans',
+  'report_comprehension_quizzes', 'report_comprehension_sessions', 'report_comprehension_answers',
 ];
 // transient conversation states inside bot_state
-const SKIP_STATE = /^(support_|reply_|bcast_|bcdraft_|group_bcast_|ann_edit_|ann_custom_|grpm_|last_|lock_|report_words_|daily_status_)/;
+const SKIP_STATE = /^(support_|reply_|bcast_|bcdraft_|group_bcast_|ann_edit_|ann_custom_|grpm_|last_|lock_|report_words_|daily_status_|consent_withdrawal_|pending_report_quiz_|report_quiz_active_|rules_pdf_sent_|consent_join_prompt_|deployment_user_notice_)/;
 
 /** SQL string literal; newlines and semicolons are encoded so any splitter can import it. */
 export function lit(v) {

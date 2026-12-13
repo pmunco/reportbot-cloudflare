@@ -1,6 +1,6 @@
-# Strenger Lehrer v2.8.0 — deployment quick start
+# Strenger Lehrer v2.9.0 — deployment quick start
 
-See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. **Windows one-click deployment:** double-click `deploy.cmd` in this folder; it installs dependencies, runs tests, checks Cloudflare authentication and deploys. Manual alternative: run `npm ci`, `npm test`, then `npx wrangler deploy`. Send `/aitest` to your bot in a private admin chat after deployment. The first scheduled minute after deployment creates a version-stamped Persian release draft and privately reminds each configured admin to review and publish it; the same scheduler queues the localized `/start` notice for users. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
+See [FIXES.md](FIXES.md) for the fixes, tests and remaining live checks. Existing D1 data and Worker name are retained. **Windows one-click deployment:** double-click `deploy.cmd` in this folder; it installs dependencies, runs tests, checks Cloudflare authentication and deploys. Manual alternative: run `npm ci`, `npm test`, then `npx wrangler deploy`. Send `/aitest` to your bot in a private admin chat after deployment. The first scheduled minute after deployment creates a version-stamped Persian release draft and sends each configured admin one review reminder; non-admin users receive the localized `/start` update notice. Do not initialize or overwrite the remote database again when upgrading an existing deployment. The runtime applies additive migrations automatically.
 
 # ReportBot
 
@@ -30,7 +30,7 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 ## Features
 
 ### AI-Assisted Daily Reports (v2)
-- **Private chat workflow**: Tap **«Write report»**, send your draft (up to 3500 chars), the AI revises it into natural German for your level and shows a copyable code block, a faithful translation in your selected language, feedback, and original/revised character counts before you can confirm.
+- **Private chat workflow**: Tap **«Write report»**, send your draft (up to 3500 chars), the AI revises it into natural German for your level and shows a one-tap-copy monospace code block, a faithful translation in your selected language, feedback, and original/revised character counts before you can confirm.
 - **Multi-provider AI cascade** with automatic failover:
   - **Reports & Translation**: **Groq → Cloudflare Workers AI → Claude → NVIDIA → Gemini → OpenRouter** (configurable via `AI_PROVIDER_ORDER`; Groq is first because it was verified working in the deployed bot)
   - **FAQ & Channel**: **Groq → Cloudflare Workers AI** (configurable via `AI_FAQ_PROVIDER_ORDER`)
@@ -79,10 +79,14 @@ Members write daily reports in **private chat with AI assistance** — the bot r
 - **Leave the queue** (or cancel an unused invite link) with one button; the queue and the seat are updated immediately.
 
 ### Vocabulary & 4-Option Quizzes (v2)
-- **`/dictionary <word>`** or reply to a message with `/dictionary` — the AI translates the word into **Persian, English, and German**, generates realistic distractors, and forwards it to admins for approval (`✅ Approve` / `❌ Reject`).
+- **`/dictionary <word>`** or reply to a message with `/dictionary` — the AI shows the German headword with **Persian and English** meanings, generates quiz distractors internally, and forwards it to admins with **Approve**, **Reject**, **Check later** and **Edit** actions.
 - Approved words are served as **4-option quizzes** before report publishing (configurable daily limit via admin panel).
 - Wrong answers show the correct answer and **allow publishing** (quiz is not a blocker).
-- After a report is published, the user receives one grouped list of suggested words/phrases. They can select item numbers or enter custom phrases that must occur in the posted report (maximum five). Admins review one grouped submission per report from **Words suggested**; approved entries become quiz vocabulary.
+- After a report is published, the user receives one grouped list of suggested words/phrases. They can select item numbers or enter custom phrases that must occur in the posted report (maximum ten). Custom entries may be separated by commas or new lines. Admins review one grouped submission per report from **Words suggested**; approved entries become quiz vocabulary.
+
+### Report comprehension (v2.9)
+- Every published report can generate three open-ended German comprehension questions. Participants type answers in the private bot chat; the AI checks meaning rather than selecting from multiple-choice options.
+- The report author can participate but is excluded from the public leaderboard. One attempt per question is stored; the group leaderboard ranks completed participants by correct answers and closes at Tehran midnight.
 
 ### Help submenu (v2.3)
 - The main menu no longer contains separate FAQ or AI Support buttons.
@@ -585,7 +589,7 @@ npx wrangler deploy
 
 - Admins can create a custom channel announcement from the Announcements manager: send the message, review the saved Telegram-HTML preview, edit it if needed, and publish it as Strenger Lehrer. New drafts are inserted into the existing latest-10 manager.
 - Admins can delete an announcement entry from the bot manager. This deletes only the D1 draft record; it does not delete or edit an already-published Telegram channel message. Drafts currently being published are protected from deletion.
-- In groups, `/translate` can be used as a reply to a text/caption message or followed by a word/phrase. The result is translated into the user's selected bot language.
+- In groups, `/translate` can be used as a reply to a text/caption message or followed by a word/phrase. The result includes both Persian and English translations, regardless of the user's interface language.
 - Short words and phrases (up to 120 characters) include a `📚 /dictionary` button. Pressing it submits the original German term through the existing dictionary suggestion workflow for admin approval; no retyping is required. Longer message translations omit this button rather than silently truncating the text.
 - Group translation requests and responses are included in the downloadable chatbot interaction log, including cached answers.
 
@@ -594,9 +598,40 @@ npx wrangler deploy
 - Private-user and group broadcasts now send sequentially and stop at the first Telegram 429 response. The saved cursor remains on that recipient/group, so later recipients are not sent ahead of the cursor and duplicated on the next cron tick.
 - Group-translation minute, hour and day limits are reserved with one conditional D1 insert. Concurrent requests can no longer overwrite JSON counters and exceed the configured limits. Active v2.7 JSON counters are migrated once, usage events older than 24 hours are cleaned up by the daily maintenance task, and the new table is included in database backups.
 - Announcement retention keeps all rows currently marked `posting`, plus the ten newest non-posting drafts. In-flight posts remain visible in the manager and cannot be pruned while Telegram publication is running.
-- Before a user's first group translation, the bot explains that submitted/replied text and translations may be processed by the configured AI provider and stored with the user's Telegram identity for admin review. The user must repeat `/translate` to proceed; the notice is shown once per user.
+- One-time onboarding consent now explains data collection and configured AI processing in the bilingual Rules & Data PDF. Feature-level privacy popups (including the old first-use `/translate` notice) are removed; the bot checks consent before processing a request.
 - The README now documents the actual default AI provider order and the Node.js version required by the built-in SQLite test runner.
 
+
+## v2.9.0 — Comprehension, dictionary and translation hotfix
+
+- Fixed the `undefined` comprehension headings by making the shared translation helper support both localized objects and literal strings. Report authors may answer their own comprehension questions, but are excluded from the public leaderboard.
+- New comprehension questions are open-ended: learners type answers in private chat and an AI grader checks semantic correctness against the report. Any still-open legacy multiple-choice quiz is converted to typed answers when first opened. The three questions remain open until Tehran midnight.
+- Vocabulary selection now accepts up to ten entries. Custom words may be separated with commas or new lines, and useful German idioms quoted in AI feedback are added to the suggestions when they occur in the revised report.
+- Dictionary suggestions now include **Approve**, **Reject**, **Check later** and **Edit** actions. Editing regenerates Persian and English translations. The German headword is shown with Persian and English meanings only; the redundant German definition is not displayed.
+- The dictionary shortcut from a translated sentence extracts a useful German headword/idiom instead of submitting the entire sentence.
+- Added the missing **Admin panel** return button after approving/rejecting report-word batches.
+- Revised reports are now sent in a Telegram `<pre>` monospace block to restore the native one-tap copy affordance.
+- Release-review reminders are removed when opened. All tracked onboarding Rules PDF messages are deleted after the user accepts the rules; the PDF remains available from the Rules section. Removed the unnecessary “English first, Persian second” caption wording.
+- Group `/translate` now returns both Persian and English. Long results are split into two messages rather than truncated.
+
+The only D1 schema change is an additive `answer_text` column on `report_comprehension_answers`. Existing multiple-choice answer history remains readable; existing users, reports, dictionaries, groups, queues, settings and logs are preserved. No new database or provider migration is included.
+
+## v2.8.2 — Translation dictionary build-warning cleanup
+
+- Removed four duplicate top-level translation keys from `src/i18n.js` (`b_faq`, `b_leave_queue`, `b_resend`, `b_cancel_invite`). The original definitions and their English, German and Persian wording are preserved; the redundant later copies were identical.
+- Added a regression test that scans the main translation dictionary and fails if a top-level translation key is defined more than once.
+- Updated `package.json`, `package-lock.json`, Worker release metadata and the release-note draft to `2.8.2`.
+- No database schema, stored data, bot behavior, language preference, or Cloudflare configuration changes are included in this patch.
+
+## v2.8.1 — Consent onboarding, comprehension quizzes and release reliability
+
+- First-time onboarding sends the English/Persian Rules & Data PDF after the user chooses their bot language. The explanation and buttons use that selected language; existing English, German and Persian interface choices are preserved.
+- The acceptance button records the document version and timestamp in D1 and is required before bot features can be used. Repeated feature-level privacy popups are removed.
+- Rules includes a withdrawal flow: users see the consequences again and must type an exact confirmation sentence. Access is disabled, active invitations/queues are cancelled, and the user is removed from learning groups. Earlier records are not automatically deleted and remain subject to the stated maximum two-year retention period.
+- Each published report can receive three AI-generated German reading-comprehension questions. Participants answer privately one by one through the group Answer button; one attempt per report is recorded, scores are ranked by correct answers, and the group button is removed at Tehran midnight.
+- Dictionary replies consistently show the exact original German word plus Persian and English translations.
+- Deployment reminders use an atomic D1 claim with a retry lease, configured admin IDs are deduplicated, and admins are excluded from the generic user update batch so they receive only the review reminder.
+- The scheduled maintenance path enforces the two-year ceiling for retained personal activity records while preserving the existing shorter cleanup periods. Minimal access-control records for an active bot/group ban remain while needed to enforce the restriction; inactive ban history is purged at the two-year ceiling.
 
 ## v2.8.0 — Group isolation, AI FAQ, persistent logs and moderation
 

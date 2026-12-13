@@ -26,6 +26,11 @@ export async function ensureSchema(DB) {
       }
     }
 
+    // Existing user profiles predate activity timestamps. Start their retention clock
+    // at this additive migration so old rows are not deleted without a known last-use date.
+    await DB.prepare("UPDATE users SET last_active_at = CAST(strftime('%s','now') AS INTEGER) WHERE last_active_at IS NULL").run();
+    await DB.prepare("UPDATE members SET last_seen_at = CAST(strftime('%s','now') AS INTEGER) WHERE last_seen_at IS NULL").run();
+
     // Preserve still-active v2.7 translation quotas when moving from the old
     // JSON counters in bot_state to the atomic event table. Stable source keys
     // make this safe if more than one Worker isolate performs the migration.

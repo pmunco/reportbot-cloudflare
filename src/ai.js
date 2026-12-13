@@ -303,7 +303,7 @@ TASKS:
 1. Provide the fully revised, natural German report.
 2. Explain the key mistakes in ${userLang}: for each significant error, explain what was wrong, the correction, and the grammar rule briefly. Focus on errors that change meaning or are common at this level.
 3. Translate the revised German report faithfully into ${translationLanguage}. Preserve the writer's intended meaning; do not add details.
-4. Identify 3-5 useful German words/phrases that actually occur in the revised report. For each, provide meanings in Persian, English, and simple German, plus a short context copied from the report.
+4. Identify up to 10 useful German words, idioms, and phrases that actually occur in the revised report. Include any exact German expression that you explicitly mention or quote in your feedback or explanations. If you discuss an idiom such as “ganz andere Hausnummer”, include that idiom itself, not the entire sentence around it. For each item, provide meanings in Persian, English, and simple German, plus a short context copied from the report.
 
 Return ONLY JSON with this exact shape:
 {
@@ -338,6 +338,79 @@ export function themePrompt(level) {
   return `Suggest one specific, safe, everyday writing theme for a German-learning group at ${LEVELS[level] || LEVELS.EXCL}. It should invite a short personal daily report, not require specialist knowledge. Return ONLY JSON: {"theme":"short German theme","prompt":"one simple German question or writing prompt"}`;
 }
 
+export function comprehensionQuizPrompt(reportText) {
+  return `Create exactly three OPEN-ENDED reading-comprehension questions in German based ONLY on the report below. Questions must test details and understanding explicitly supported by the text, not outside knowledge. Use clear, level-appropriate German. Do NOT create multiple-choice options. For each question, provide one concise expected answer and up to three acceptable German paraphrases or equivalent answers. Do not reveal the answer in the question. Avoid trick questions and personal data. Return only JSON in this shape:
+{"questions":[{"question":"...","expected_answer":"...","accepted_answers":["...","..."]}]}.
+
+<report>
+${String(reportText || '').slice(0, 3500)}
+</report>`;
+}
+
+export async function generateComprehensionQuiz(env, reportText) {
+  const { data, provider } = await generateJson(env, comprehensionQuizPrompt(reportText), {
+    family: 'faq',
+    validate: value => {
+      if (!Array.isArray(value.questions) || value.questions.length !== 3) throw new Error('quiz must contain exactly three questions');
+      for (const q of value.questions) {
+        if (typeof q.question !== 'string' || !q.question.trim() || q.question.length > 500) throw new Error('invalid quiz question');
+        if (typeof q.expected_answer !== 'string' || !q.expected_answer.trim() || q.expected_answer.length > 500) throw new Error('invalid expected answer');
+        if (q.accepted_answers != null && (!Array.isArray(q.accepted_answers) || q.accepted_answers.length > 5 ||
+            q.accepted_answers.some(x => typeof x !== 'string' || !x.trim() || x.length > 300))) throw new Error('invalid accepted answers');
+      }
+    },
+  });
+  const questions = data.questions.map(q => ({
+    question: String(q.question).trim(),
+    expected_answer: String(q.expected_answer).trim(),
+    accepted_answers: [...new Set((q.accepted_answers || []).map(x => String(x).trim()).filter(Boolean))].slice(0, 5),
+  }));
+  return { questions, provider };
+}
+
+export function comprehensionGradePrompt(question, answer) {
+  return `You are grading one open-ended reading-comprehension answer.
+Judge ONLY whether the learner's answer conveys the factual meaning of the expected answer. Accept semantically equivalent paraphrases and minor grammar/spelling mistakes. The learner may answer in German, English or Persian. Do not require exact wording. Reject answers that are vague, incomplete, contradictory, or introduce unsupported facts.
+Question: ${String(question.question || '').slice(0, 500)}
+Expected answer: ${String(question.expected_answer || '').slice(0, 500)}
+Other accepted answers: ${JSON.stringify(question.accepted_answers || [])}
+Learner answer: ${String(answer || '').slice(0, 1000)}
+Return only JSON: {"correct":true,"feedback":"short feedback in German"}`;
+}
+
+export async function gradeComprehensionAnswer(env, question, answer) {
+  const clean = String(answer || '').trim().slice(0, 1000);
+  if (!clean) throw new Error('empty answer');
+  const expected = [question.expected_answer, ...(question.accepted_answers || [])]
+    .map(x => String(x || '').normalize('NFKC').toLocaleLowerCase('de').replace(/[.,!?;:()"'„“]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const normalized = clean.normalize('NFKC').toLocaleLowerCase('de').replace(/[.,!?;:()"'„“]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (expected.includes(normalized)) return { correct: true, feedback: 'Richtig!' };
+  const { data } = await generateJson(env, comprehensionGradePrompt(question, clean), {
+    family: 'faq',
+    validate: value => {
+      if (typeof value.correct !== 'boolean') throw new Error('invalid comprehension grade');
+    },
+  });
+  return { correct: data.correct, feedback: String(data.feedback || '').slice(0, 300) };
+}
+
+export function extractQuotedReportPhrases(feedback, explanations = [], revisedText = '') {
+  const sources = [String(feedback || ''), ...(Array.isArray(explanations) ? explanations.flatMap(x => [x?.error, x?.correction, x?.explanation]) : [])];
+  const found = [];
+  const quotePattern = /[„“«»"']([^„“«»"']{2,100})[„“«»"']/g;
+  for (const source of sources) {
+    const text = String(source || '');
+    for (const match of text.matchAll(quotePattern)) {
+      const phrase = String(match[1] || '').trim();
+      const wordCount = phrase.split(/\s+/).filter(Boolean).length;
+      if (phrase && wordCount <= 6 && revisedText.toLocaleLowerCase('de').includes(phrase.toLocaleLowerCase('de')) &&
+          !found.some(x => x.toLocaleLowerCase('de') === phrase.toLocaleLowerCase('de'))) found.push(phrase);
+    }
+  }
+  return found.slice(0, 10);
+}
+
 export async function reviseReport(env, details) {
   const { data, provider } = await generateJson(env, revisionPrompt(details), { validate: d => { if (typeof d.revised !== 'string' || !d.revised.trim() || d.revised.length > 3500) throw new Error('invalid report'); } });
   const revised = String(data.revised || '').trim();
@@ -345,7 +418,17 @@ export async function reviseReport(env, details) {
   
   // Parse explanations and vocabulary (may be missing if AI didn't return them)
   const explanations = Array.isArray(data.explanations) ? data.explanations.filter(e => e && typeof e === 'object' && typeof e.explanation === 'string').slice(0, 12).map(e => ({ error: String(e.error || '').slice(0, 400), correction: String(e.correction || '').slice(0, 400), explanation: e.explanation.slice(0, 1000) })) : [];
-  const vocabulary = Array.isArray(data.vocabulary) ? data.vocabulary.filter(e => e && ['german','meaning_fa','meaning_en','meaning_de'].every(k => typeof e[k] === 'string' && e[k].trim())).slice(0, 5).map(e => Object.fromEntries(['german','meaning_fa','meaning_en','meaning_de','context'].map(k => [k, String(e[k] || '').slice(0, 300)]))) : [];
+  const vocabulary = [];
+  for (const phrase of extractQuotedReportPhrases(data.feedback, explanations, revised)) {
+    vocabulary.push({ german: phrase, meaning_fa: '', meaning_en: '', meaning_de: '', context: phrase });
+  }
+  for (const entry of (Array.isArray(data.vocabulary) ? data.vocabulary : [])) {
+    if (!entry || !['german','meaning_fa','meaning_en','meaning_de'].every(k => typeof entry[k] === 'string' && entry[k].trim())) continue;
+    if (vocabulary.some(item => item.german.toLocaleLowerCase('de') === entry.german.toLocaleLowerCase('de'))) continue;
+    vocabulary.push(Object.fromEntries(['german','meaning_fa','meaning_en','meaning_de','context']
+      .map(k => [k, String(entry[k] || '').slice(0, 300)])));
+    if (vocabulary.length >= 10) break;
+  }
   
   return { 
     text: revised,
@@ -379,8 +462,33 @@ export async function translateMessage(env, sourceText, targetLang) {
   return data.translation.trim();
 }
 
+export async function translateMessageBoth(env, sourceText) {
+  const prompt = `Translate the following source text independently into Persian and English. Preserve the full meaning, tone, names and formatting. Do not include German definitions or commentary. Return only JSON: {"translation_fa":"...","translation_en":"..."}.
+<text>${String(sourceText || '').slice(0, 3000)}</text>`;
+  const { data } = await generateJson(env, prompt, {
+    validate: value => {
+      if (typeof value.translation_fa !== 'string' || !value.translation_fa.trim()) throw new Error('missing Persian translation');
+      if (typeof value.translation_en !== 'string' || !value.translation_en.trim()) throw new Error('missing English translation');
+    },
+  });
+  return { fa: data.translation_fa.trim(), en: data.translation_en.trim() };
+}
+
+export async function extractDictionaryTerm(env, sourceText) {
+  const source = String(sourceText || '').trim().slice(0, 1000);
+  const prompt = `You are selecting a German dictionary headword from a sentence. Return the single most useful German word or idiomatic phrase for a learner. Prefer a meaningful idiom/expression over the entire sentence (for example, from "Das ist eine ganz andere Hausnummer" choose "ganz andere Hausnummer"). Never return the whole sentence. Keep the exact German wording and capitalization. If there is no useful phrase, choose the most informative single German word. Return only JSON: {"term":"..."}.
+<sentence>${source}</sentence>`;
+  const { data } = await generateJson(env, prompt, {
+    validate: value => {
+      if (typeof value.term !== 'string' || !value.term.trim() || value.term.length > 120 ||
+          value.term.trim().length >= source.length) throw new Error('invalid dictionary term');
+    },
+  });
+  return String(data.term).trim();
+}
+
 export async function translateWords(env, words) {
-  const clean = [...new Set((words || []).map(x => String(x || '').trim()).filter(Boolean))].slice(0, 5);
+  const clean = [...new Set((words || []).map(x => String(x || '').trim()).filter(Boolean))].slice(0, 10);
   if (!clean.length) return [];
   const prompt = `You are a German vocabulary teacher. Translate each exact German word or phrase into Persian, English, and a simple German definition. Include the article for nouns. For each language, provide exactly three plausible but clearly incorrect quiz distractors. Do not invent a different German expression. Return ONLY JSON:
 {"items":[{"word":"exact German item","fa":"Persian meaning","en":"English meaning","de":"simple German definition","wrong_fa":["","",""],"wrong_en":["","",""],"wrong_de":["","","" ]}]}

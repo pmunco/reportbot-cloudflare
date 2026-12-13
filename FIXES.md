@@ -1,11 +1,68 @@
-# Strenger Lehrer v2.8.0 — group isolation, AI FAQ, persistence and moderation
+# Strenger Lehrer v2.9.0 — hotfix
+
+## v2.9.0 changes
+
+- Fixed `undefined` comprehension headings: `t()` now accepts both language maps and literal string entries.
+- Replaced newly generated four-option comprehension quizzes with three open-ended German questions. Learners type answers in private chat; an AI grader checks semantic meaning against the report and records the submitted text in D1. Any still-open legacy multiple-choice quiz is converted to typed answers when first opened.
+- Report authors may participate in their own comprehension quiz, but their results are excluded from the public group leaderboard.
+- Added `answer_text TEXT` to `report_comprehension_answers` through an additive, idempotent D1 migration. Existing `selected_index` history is retained for old quizzes.
+- Raised the report vocabulary selection cap from five to ten. Comma-separated and newline-separated custom words are accepted. Quoted idioms and phrases mentioned in AI feedback are prioritized in suggestions when they occur in the revised report.
+- Added **Check later** and **Edit** to admin dictionary suggestion messages. Editing re-translates the corrected German headword into Persian and English. The visible dictionary suggestion now shows only the German headword, Persian meaning and English meaning; the German definition remains stored internally for quiz generation.
+- The `/translate` dictionary shortcut extracts a useful German word/idiom from a full source sentence rather than adding the whole sentence.
+- Added an **Admin panel** return button after report-word batch approval/rejection.
+- Revised report previews use Telegram `<pre>` markup for the native monospace copy affordance.
+- Opening a release review reminder removes that one-shot reminder message. The onboarding flow tracks all sent Rules PDF message IDs and deletes them after explicit acceptance. The redundant language-order wording was removed from PDF captions and admin descriptions.
+- Group `/translate` now generates both Persian and English translations in one AI request, caches each language separately, and logs both. Long results are split into separate messages rather than truncated.
+- Removed a duplicate inactive-ban cleanup statement discovered during source review.
+
+## v2.9.0 verification
+
+- Regression suite: **109/109 passed** using temporary test-only grammY and Luxon stubs.
+- JavaScript syntax checks: all `src`, `scripts` and `tests` files passed.
+- SQLite D1 schema and typed-answer persistence were exercised with Node's built-in `node:sqlite`.
+- `npm ci` timed out in this environment; the temporary dependency stubs are not included in the release ZIP. Run `npm ci` and `npm test` on your machine before deployment.
+- No live Telegram API, real Cloudflare AI binding, production D1 database or Cloudflare deployment was tested.
+- No production data was changed or deleted.
+
+The upgrade is additive. Keep the existing Cloudflare D1 binding/database ID and Worker secrets. No provider migration, remote reset or production deployment was performed.
+
+# Strenger Lehrer v2.8.2 — translation dictionary warning cleanup
+
+## v2.8.2 changes
+
+- Fixed all four duplicate top-level keys in `src/i18n.js`: `b_faq`, `b_leave_queue`, `b_resend`, and `b_cancel_invite`.
+- The duplicate values were identical to the earlier values. The earlier definitions are retained; only the redundant later declarations are removed, so no user-facing translation text or behavior changes.
+- Added a regression test to prevent duplicate top-level translation keys from returning.
+- Updated `package.json`, `package-lock.json`, `src/release.js`, README and release notes to version `2.8.2`.
+- No D1 schema or data changes, no configuration changes, and no provider migration.
+
+## v2.8.2 verification
+
+- Regression tests: 102/102 passed with temporary test-only grammY and Luxon stubs.
+- JavaScript syntax checks: all source, test and script files passed.
+- Source module import smoke test: 16/16 passed with temporary test-only stubs.
+- The translation dictionary scan found 217 top-level keys and zero duplicates.
+- `npm ci` timed out in this environment, so a real Wrangler/esbuild bundle was not run. The temporary stubs are not included in the release ZIP. Run `npm ci` and `npm test` locally before deployment.
+- No production D1 operation or Cloudflare deployment was performed.
+
+## v2.8.1 changes
+
+- First-run consent: after language selection, the bot sends the English-then-Persian Rules & Data PDF and a localized explanation. The user must press the explicit acceptance button; the accepted rules version and timestamp are stored in D1. No forced language migration was added.
+- Removed feature-level privacy popups. Translation, report writing and AI Support remain behind the one-time consent gate, while their interactions continue to be logged as disclosed in the PDF.
+- Added Rules → Withdraw consent. Users see the consequences twice and must type the exact localized confirmation sentence. Processing disables bot access, cancels queues/invites, records the withdrawal and attempts to remove the user from all learning groups. Previously collected data is not automatically deleted.
+- Added a three-question German reading-comprehension quiz after each published report. The group post contains one Answer button and the three question prompts; each participant answers sequentially in private chat, once per report. Completed scores update the group leaderboard, ordered by correct answers. Cron closes quizzes at Tehran midnight and removes the Answer button.
+- Dictionary output shows the exact original word with Persian and English translations; the word and translations remain stored in D1.
+- Admin deployment reminders use the existing atomic D1 state claim/lease to avoid duplicates under overlapping cron executions. Configured admin IDs are deduplicated and admins no longer receive the separate generic user update message.
+- The existing D1 cleanup job enforces the two-year maximum for retained personal activity records. Existing shorter retention windows remain unchanged. Minimal access-control records for an active bot/group ban remain only while needed to enforce that restriction; inactive ban history is purged at the two-year ceiling.
+
+All schema changes are additive. The current Cloudflare D1 binding/database ID is unchanged; no provider migration, remote reset or production deployment was performed.
 
 ## v2.7.2 changes
 
 - Broadcast delivery is sequential for both private users and groups. A Telegram 429 stops the current run without advancing past the rate-limited recipient, preventing successful later recipients from being resent on the next cron tick.
 - Group translation quota checks and increments are now one atomic conditional D1 insert. The existing 10/minute per-user, 50/hour per-group and 200/day per-user limits remain unchanged. Active v2.7 JSON counters are migrated once into the new table, old usage events are pruned daily, and the new table is part of SQL backups.
 - Announcement retention protects every `posting` row and retains the ten newest non-posting drafts. In-flight announcements also remain visible in the manager.
-- First-time group translation shows a localized privacy notice before source text is sent to an AI provider or added to the admin-visible interaction log. The user repeats `/translate` to continue.
+- The original first-time group-translation privacy notice was superseded and removed in v2.8.1; the bilingual Rules & Data PDF is now the one-time disclosure before bot use.
 - Version metadata, README, lockfile and release notes are updated to `2.7.2`.
 
 The upgrade is additive: it creates `translation_usage_events` and its indexes. Existing users, reports, queues, settings, announcements and other D1 records are not dropped or recreated.
@@ -25,7 +82,7 @@ The upgrade is additive: it creates `translation_usage_events` and its indexes. 
 3. Existing Cloudflare secrets are not bundled. If they are already set on this Worker, keep them. If required, set `BOT_TOKEN`, `ADMIN_ID`, and `WEBHOOK_SECRET` using `npx wrangler secret put NAME`. Keep the Telegram webhook's secret token consistent with the Worker. Cloudflare Workers AI is now bound in `wrangler.toml`; a separate AI key is not needed for this provider, but inference depends on your Cloudflare account's access and limits.
 4. Optionally add an external provider, e.g. `npx wrangler secret put GROQ_API_KEY`. Other existing provider keys are supported: `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DAHL_API_KEY`, `TOKENROUTER_API_KEY`, `TOKENHARBOR_API_KEY`. Model overrides are `ANTHROPIC_MODEL`, `NVIDIA_MODEL`, `GEMINI_MODEL`, etc.; the native override is `CLOUDFLARE_MODEL`. These overrides take precedence over the new defaults. Known retired v2 overrides for NVIDIA and OpenRouter are automatically migrated in this version. Other overrides remain respected. In Cloudflare Workers → Settings → Variables and Secrets, use `NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, `OPENROUTER_MODEL=openrouter/free`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and `CLOUDFLARE_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast` if you want to set them explicitly.
 5. Send `/aitest` to the bot in private from an authorized admin account, or select **Admin panel → AI connection test**. This sends a harmless JSON prompt to each configured provider. Verified providers are listed first with ✅; all failed and unconfigured providers appear at the bottom with ❌. Check both JSON and text workflows manually after deployment.
-6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.8.0` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
+6. Within the first scheduled minute after deploy, open the private admin reminder and review the new `🚀 Changelog v2.8.2` draft. Edit if needed and press **Post** to publish it; the bot never auto-publishes release notes.
 7. If old `AI_PROVIDER_ORDER` or `AI_FAQ_PROVIDER_ORDER` variables are set, those explicit lists still take precedence over the new defaults. The default report/translation order now starts with the verified Groq connection, then Cloudflare, followed by the optional providers. If you have an explicit old order configured, update it to `groq,cloudflare,anthropic,nvidia,gemini,openrouter` or remove the override. Only list providers you trust to process learner data. Unconfigured providers are skipped.
 
 ## Fixed

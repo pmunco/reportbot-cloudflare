@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS deployment_notices (
     status TEXT NOT NULL DEFAULT 'running'
 );
 
+
 CREATE TABLE IF NOT EXISTS announcement_drafts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT NOT NULL UNIQUE,
@@ -318,3 +319,60 @@ CREATE TABLE IF NOT EXISTS analytics_events (
 );
 CREATE INDEX IF NOT EXISTS idx_analytics_event_time ON analytics_events(event_name, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_analytics_user_time ON analytics_events(user_id, created_at DESC);
+
+-- ===== v2.8.1: versioned consent, global access moderation, report comprehension quizzes =====
+ALTER TABLE users ADD COLUMN consent_version TEXT;
+ALTER TABLE users ADD COLUMN consented_at INTEGER;
+ALTER TABLE users ADD COLUMN consent_withdrawn_at INTEGER;
+ALTER TABLE users ADD COLUMN last_active_at INTEGER;
+ALTER TABLE members ADD COLUMN last_seen_at INTEGER;
+
+CREATE TABLE IF NOT EXISTS bot_access_bans (
+    user_id INTEGER PRIMARY KEY,
+    banned_by INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'admin',
+    created_at INTEGER NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    unbanned_by INTEGER,
+    unbanned_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_bot_access_bans_active ON bot_access_bans(is_active, user_id);
+
+CREATE TABLE IF NOT EXISTS report_comprehension_quizzes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL UNIQUE,
+    chat_id INTEGER NOT NULL,
+    report_date TEXT NOT NULL,
+    author_user_id INTEGER NOT NULL,
+    questions_json TEXT NOT NULL,
+    group_message_id INTEGER,
+    created_at INTEGER NOT NULL,
+    closes_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open'
+);
+CREATE INDEX IF NOT EXISTS idx_report_quizzes_due ON report_comprehension_quizzes(status, closes_at);
+CREATE INDEX IF NOT EXISTS idx_report_quizzes_chat_date ON report_comprehension_quizzes(chat_id, report_date);
+
+CREATE TABLE IF NOT EXISTS report_comprehension_sessions (
+    quiz_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    first_name TEXT,
+    username TEXT,
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    PRIMARY KEY (quiz_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_report_quiz_sessions_user ON report_comprehension_sessions(user_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS report_comprehension_answers (
+    quiz_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    question_index INTEGER NOT NULL,
+    selected_index INTEGER NOT NULL DEFAULT -1,
+    answer_text TEXT,
+    is_correct INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (quiz_id, user_id, question_index)
+);
+ALTER TABLE report_comprehension_answers ADD COLUMN answer_text TEXT;
+CREATE INDEX IF NOT EXISTS idx_report_quiz_answers_score ON report_comprehension_answers(quiz_id, user_id, is_correct);

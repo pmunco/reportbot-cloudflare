@@ -19,7 +19,7 @@ export const ANNOUNCE_CHANNEL_ID = -1000000000000;  // Will be resolved at runti
 
 // ADMIN_ID may hold several ids separated by commas
 export const adminIds = (env) =>
-  (String(env.ADMIN_ID ?? '').match(/-?\d+/g) || []).map(Number).filter(Number.isFinite);
+  [...new Set((String(env.ADMIN_ID ?? '').match(/-?\d+/g) || []).map(Number).filter(Number.isFinite))];
 export const isAdminId = (env, id) => adminIds(env).includes(id);
 
 export async function notifyAdmins(bot, env, text, options = {}) {
@@ -118,6 +118,18 @@ export async function fillSeats(bot, env, level) {
 async function fillSeatsLocked(bot, env, level) {
   const groups = await db.getLevelGroups(env.DB, level);
   for (const g of groups) {
+    if (typeof bot.api.getChat === 'function') {
+      try {
+        const target = await bot.api.getChat(g.chat_id);
+        if (!['group', 'supergroup'].includes(target?.type)) {
+          await db.removeGroupRegistration(env.DB, g.chat_id);
+          continue;
+        }
+      } catch (e) {
+        console.warn('Skipping unverified seat destination', g.chat_id, e?.description || e?.message || e);
+        continue;
+      }
+    }
     let free = await freeSeats(bot, env, g);
     while (free > 0) {
       const next = await db.peekQueueForGroup(env.DB, level, g.chat_id);
@@ -240,6 +252,18 @@ export async function expireInvites(bot, env) {
 export async function sendReminders(bot, env) {
   const today = logic.todayTehran();
   for (const g of await db.getAllLevelGroups(env.DB)) {
+    if (typeof bot.api.getChat === 'function') {
+      try {
+        const target = await bot.api.getChat(g.chat_id);
+        if (!['group', 'supergroup'].includes(target?.type)) {
+          await db.removeGroupRegistration(env.DB, g.chat_id);
+          continue;
+        }
+      } catch (e) {
+        console.warn('Skipping reminders for unverified chat', g.chat_id, e?.description || e?.message || e);
+        continue;
+      }
+    }
     const members = await db.getActiveMembers(env.DB, g.chat_id);
     const reports = await db.getReportsSince(env.DB, g.chat_id, today);
     const excuses = await db.getExcusesSince(env.DB, g.chat_id, today);
@@ -484,7 +508,7 @@ async function ensureDeploymentNotice(bot, env) {
 
   const existing = await db.getDeploymentNotice(env.DB, versionId);
   if (!existing) {
-    const total = await db.countUsers(env.DB);
+    const total = await db.countUsers(env.DB, adminIds(env));
     await db.createDeploymentNotice(env.DB, versionId, total);
   }
 
@@ -508,37 +532,47 @@ async function ensureDeploymentNotice(bot, env) {
   const keyboard = new InlineKeyboard().text('📝 Review release draft', `a:annopen:${draft.id}`);
   for (const adminId of adminIds(env)) {
     const reminderKey = `release_admin_notice_${versionId}_${adminId}`;
-    if (await db.getState(env.DB, 0, reminderKey)) continue;
+    const claimed = await db.claimState(env.DB, 0, reminderKey, `sending:${nowSec()}`, 180);
+    if (!claimed) continue;
     try {
       const sent = await bot.api.sendMessage(adminId,
         `🚀 <b>Strenger Lehrer ${versionLabel} deployed</b>\n\nA new release-notes draft is ready. Please review the latest draft and press <b>Post</b> when it is approved.\n\n<i>It has not been published automatically.</i>`,
         { parse_mode: 'HTML', reply_markup: keyboard });
       await db.setState(env.DB, 0, reminderKey, String(sent?.message_id || 'sent'));
     } catch (e) {
+      await db.delState(env.DB, 0, reminderKey).catch(() => {});
       console.error('release draft admin reminder failed', adminId, e?.description || e?.message || e);
     }
   }
 }
 
 async function deploymentNoticeBatch(bot, env, job) {
-  const users = await db.getUsersAfterWithLang(env.DB, job.last_user_id, BROADCAST_BATCH);
+  const users = await db.getUsersAfterWithLang(env.DB, job.last_user_id, BROADCAST_BATCH, adminIds(env));
   let sent = 0, failed = 0, last = job.last_user_id, rateLimited = false;
   for (let i = 0; i < users.length && !rateLimited; i += 10) {
     const chunk = users.slice(i, i + 10);
     const results = await Promise.all(chunk.map(async user => {
       const lang = ['fa', 'en', 'de'].includes(user.lang) ? user.lang : 'en';
+      const claimKey = `deployment_user_notice_${job.version_id}_${user.user_id}`;
+      const claimed = await db.claimState(env.DB, 0, claimKey, `sending:${nowSec()}`, 180);
+      if (!claimed) {
+        const existing = await db.getState(env.DB, 0, claimKey);
+        return existing && !String(existing).startsWith('sending:') ? 'ok' : 'skip';
+      }
       try {
         const previousNotice = Number(await db.getState(env.DB, user.user_id, 'deployment_notice_message_id') || 0);
         if (previousNotice) await bot.api.deleteMessage(user.user_id, previousNotice).catch(() => {});
-        const sent = await bot.api.sendMessage(user.user_id, t(lang, 'deployment_update', { version: `v${String(APP_VERSION).replace(/^v/i, '')}` }));
-        await db.setState(env.DB, user.user_id, 'deployment_notice_message_id', String(sent.message_id));
+        const sentMessage = await bot.api.sendMessage(user.user_id, t(lang, 'deployment_update', { version: `v${String(APP_VERSION).replace(/^v/i, '')}` }));
+        await db.setState(env.DB, user.user_id, 'deployment_notice_message_id', String(sentMessage.message_id));
+        await db.setState(env.DB, 0, claimKey, String(sentMessage.message_id));
         return 'ok';
       } catch (e) {
+        await db.delState(env.DB, 0, claimKey).catch(() => {});
         return e?.error_code === 429 ? 'rate' : 'fail';
       }
     }));
     for (let k = 0; k < chunk.length; k++) {
-      if (results[k] === 'rate') { rateLimited = true; break; }
+      if (results[k] === 'rate' || results[k] === 'skip') { rateLimited = true; break; }
       results[k] === 'ok' ? sent++ : failed++;
       last = chunk[k].user_id;
     }
