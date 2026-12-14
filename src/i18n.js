@@ -4,6 +4,8 @@
 export const LANGS = { fa: 'پارسی', en: 'English', de: 'Deutsch' };
 
 const S = {
+  level_unavailable: { en: 'This level is unavailable. Your current membership is unchanged.', de: 'Diese Stufe ist nicht verfügbar. Deine Mitgliedschaft bleibt bestehen.', fa: 'این سطح در دسترس نیست. عضویت فعلی شما تغییری نکرده است.' },
+  level_pending: { en: 'Cancel the current queue entry or invitation before requesting another level.', de: 'Beende zuerst deine Warteliste oder storniere deine Einladung.', fa: 'ابتدا از صف فعلی خارج شوید یا دعوت فعلی را لغو کنید.' },
   pick_lang: {
     en: '🌐 Please choose your language\nلطفاً زبان خود را انتخاب کنید\nBitte wähle deine Sprache',
     de: '🌐 Please choose your language\nلطفاً زبان خود را انتخاب کنید\nBitte wähle deine Sprache',
@@ -52,10 +54,18 @@ const S = {
     fa: '✅ سند را خواندم، ادامه می‌دهم',
   },
 
+  gemini_notice: {
+    en: 'Type your draft for standard review. Optional Gemini review is for one fictional exercise only. Google may use inputs and outputs for training and human review. Tap only if you are 18+, in a supported country outside the EEA, UK and Switzerland, and your draft contains no personal, confidential or sensitive details. Standard review takes over if needed.',
+    de: 'Schreib deinen Text für die normale Korrektur. Optional kannst du Gemini für einen erfundenen Text wählen. Google kann Ein- und Ausgaben zum Training und zur Prüfung durch Menschen nutzen. Nur ab 18 in einem unterstützten Land außerhalb des EWR, der Schweiz und des Vereinigten Königreichs. Keine persönlichen, vertraulichen oder sensiblen Daten. Bei Bedarf übernimmt die normale Korrektur.',
+    fa: 'برای بررسی عادی، متن را بنویسید. انتخاب Gemini فقط برای یک تمرین خیالی است. گوگل ممکن است ورودی و خروجی را برای آموزش و بازبینی انسانی استفاده کند. فقط اگر حداقل ۱۸ سال دارید، در کشور مجاز خارج از منطقهٔ اقتصادی اروپا، بریتانیا و سوئیس هستید و متن شما هیچ اطلاعات شخصی، محرمانه یا حساسی ندارد، تأیید کنید. در صورت نیاز بررسی عادی انجام می‌شود.',
+  },
+  gemini_regions: {en:'Check eligible countries',de:'Länderliste prüfen',fa:'بررسی کشورهای مجاز'},
+  gemini_choose: {en:'I confirm · Use Gemini once',de:'Ich bestätige · Gemini einmal nutzen',fa:'تأیید می‌کنم · یک بار با Gemini'},
+  gemini_active: {en:'Gemini selected for one fictional draft. Cancel to reset.',de:'Gemini für einen fiktiven Text gewählt. Abbrechen setzt die Auswahl zurück.',fa:'Gemini برای یک متن خیالی انتخاب شد. برای بازنشانی، لغو را بزنید.'},
   rules_pdf_intro: {
-    en: '📜 Before using Strenger Lehrer, please read the attached Rules & Data document. It explains the purpose of the bot, community rules, what information may be collected, how it is used, and how to withdraw consent. Press the button below only after reading the document. Pressing it confirms that you agree to all of its conditions.',
-    de: '📜 Bitte lies vor der Nutzung von Strenger Lehrer das angehängte Dokument zu Regeln und Daten. Es erklärt den Zweck des Bots, die Gemeinschaftsregeln, welche Informationen erfasst und wie sie verwendet werden können und wie du deine Einwilligung widerrufen kannst. Drücke die Schaltfläche erst nach dem Lesen. Mit dem Drücken bestätigst du, dass du allen Bedingungen zustimmst.',
-    fa: '📜 پیش از استفاده از Strenger Lehrer، لطفاً سند پیوست‌شده قوانین و اطلاعات را مطالعه کنید. در این سند هدف ربات، قوانین جامعه، اطلاعاتی که ممکن است جمع‌آوری شود، نحوه استفاده از آن‌ها و روش انصراف از رضایت توضیح داده شده است. فقط پس از مطالعه سند دکمه زیر را بزنید. فشردن این دکمه به معنی پذیرش تمام شرایط سند است.',
+    en: '📜 Read the attached rules before accepting. AI requests may go to Groq, Cloudflare or OpenRouter. If you choose Gemini for a fictional draft, Google may use the text and response for training and human review. Keep personal, sensitive and confidential information out. Pressing the button accepts the rules. Gemini requires a separate choice.',
+    de: '📜 Lies die beigefügten Regeln, bevor du zustimmst. KI-Anfragen können an Groq, Cloudflare oder OpenRouter gehen. Wenn du Gemini für einen fiktiven Text wählst, kann Google Text und Antwort für Training und menschliche Prüfungen nutzen. Keine persönlichen, sensiblen oder vertraulichen Daten. Die Zustimmung zu den Regeln aktiviert Gemini nicht.',
+    fa: '📜 پیش از پذیرش، قوانین پیوست را بخوانید. درخواست‌ها ممکن است به Groq، Cloudflare یا OpenRouter فرستاده شوند. اگر برای یک تمرین خیالی Gemini را انتخاب کنید، گوگل ممکن است متن و پاسخ را برای آموزش و بازبینی انسانی استفاده کند. اطلاعات شخصی، حساس یا محرمانه نفرستید. پذیرش قوانین به‌تنهایی Gemini را فعال نمی‌کند.',
   },
   rules_pdf_caption: {
     en: 'Strenger Lehrer — Community & Data Rules.',
@@ -63,15 +73,9 @@ const S = {
     fa: 'قوانین جامعه و سیاست داده‌های Strenger Lehrer.',
   },
   rules_summary: {
-    en: `📜 Rules & Data Policy
-
-You can download the bilingual Rules & Data document below. It explains the learning purpose, community rules, data collected, administrator access, retention (maximum two years), and consent withdrawal.`,
-    de: `📜 Regeln und Daten
-
-Du kannst das zweisprachige Dokument unten erneut herunterladen. Es erklärt den Lernzweck, die Gemeinschaftsregeln, erfasste Daten, den Administratorzugriff, die Aufbewahrung (höchstens zwei Jahre) und den Widerruf der Einwilligung.`,
-    fa: `📜 قوانین و سیاست داده‌ها
-
-می‌توانید سند دوزبانه قوانین و اطلاعات را دوباره از دکمه زیر دریافت کنید. هدف آموزشی، قوانین جامعه، اطلاعات جمع‌آوری‌شده، دسترسی مدیران، مدت نگهداری (حداکثر دو سال) و روش انصراف از رضایت در آن توضیح داده شده است.`,
+    en: '📜 Download the rules in your language below. Optional Gemini review of a fictional draft can involve Google training and human review. Never send personal or sensitive details.',
+    de: '📜 Lade die Regeln in deiner Übersetzungssprache herunter. Bei freiwilliger Gemini-Nutzung für fiktive Texte kann Google Inhalte zum Training und für menschliche Prüfungen verwenden. Keine persönlichen oder sensiblen Daten.',
+    fa: '📜 قوانین را به زبان انتخابی خود دریافت کنید. اگر برای متن خیالی Gemini را انتخاب کنید، گوگل ممکن است آن را برای آموزش و بازبینی انسانی استفاده کند. اطلاعات شخصی یا حساس نفرستید.',
   },
   b_rules_pdf: { en: '📄 Download rules PDF', de: '📄 Regel-PDF herunterladen', fa: '📄 دریافت فایل PDF قوانین' },
   b_withdraw_consent: { en: '⚠️ Withdraw consent', de: '⚠️ Einwilligung widerrufen', fa: '⚠️ انصراف از رضایت' },
@@ -155,7 +159,7 @@ Dein Zugang wird erst deaktiviert, wenn der Satz exakt übereinstimmt.`,
   b_rem: { en: '⏰ Reminders: {state}', de: '⏰ Erinnerungen: {state}', fa: '⏰ یادآوری: {state}' },
   b_lang: { en: '🌐 Language', de: '🌐 Sprache', fa: '🌐 زبان' },
   b_translation_language: { en: '🌍 Translation: {language}', de: '🌍 Übersetzung: {language}', fa: '🌍 زبان ترجمه: {language}' },
-  translation_language_prompt: { en: 'You chose German for the bot. Which language should I use when translating German reports and messages for you?', de: 'Du hast Deutsch als Bot-Sprache gewählt. In welche Sprache soll ich deutsche Berichte und Nachrichten für dich übersetzen?', fa: 'شما زبان ربات را آلمانی انتخاب کرده‌اید. ترجمه گزارش‌ها و پیام‌های آلمانی را به چه زبانی می‌خواهید؟' },
+  translation_language_prompt: {en:'Choose a language for the rules and translations. The interface stays in German.',de:'Die Oberfläche bleibt auf Deutsch. In welcher Sprache möchtest du die Regeln und Übersetzungen erhalten?',fa:'زبان قوانین و ترجمه‌ها را انتخاب کنید. زبان رابط کاربری آلمانی می‌ماند.'},
   translation_language_required: { en: 'Please open the bot in private chat and choose Persian or English as your translation language in Settings.', de: 'Bitte öffne den Bot im privaten Chat und wähle unter Einstellungen Persisch oder Englisch als Übersetzungssprache.', fa: 'لطفاً در گفت‌وگوی خصوصی ربات، از بخش تنظیمات زبان ترجمه را روی فارسی یا انگلیسی قرار دهید.' },
   translation_language_saved: { en: '✅ Translation language saved.', de: '✅ Übersetzungssprache gespeichert.', fa: '✅ زبان ترجمه ذخیره شد.' },
   b_rules: { en: '📜 Rules', de: '📜 Regeln', fa: '📜 قوانین' },
@@ -455,7 +459,7 @@ Dein Zugang wird erst deaktiviert, wenn der Satz exakt übereinstimmt.`,
   comprehension_button: { en: '📝 Answer questions', de: '📝 Fragen beantworten', fa: '📝 پاسخ به پرسش‌ها' },
   comprehension_group_intro: {
     en: '📖 <b>Reading comprehension</b>\nAnswer the three questions about this report before midnight (Tehran time). Questions are shown one by one in the private bot chat.',
-    de: '📖 <b>Leseverständnis</b>\nBeantworte die drei Fragen zu diesem Bericht bis Mitternacht (Teheraner Zeit). Die Fragen werden dir einzeln im privaten Bot-Chat gestellt.',
+    de: '📖 <b>Leseverständnis</b>\nBeantworte die drei Fragen zum Bericht.',
     fa: '📖 <b>درک مطلب</b>\nتا نیمه‌شب به وقت تهران به سه پرسش درباره این گزارش پاسخ بدهید. پرسش‌ها یکی‌یکی در گفت‌وگوی خصوصی ربات نمایش داده می‌شوند.',
   },
   comprehension_answer_prompt: {
@@ -491,14 +495,10 @@ Dein Zugang wird erst deaktiviert, wenn der Satz exakt übereinstimmt.`,
   translate_no_text: { en: 'The replied message has no text to translate.', de: 'Die beantwortete Nachricht hat keinen Text zum Übersetzen.', fa: 'پیام ریپلای‌شده متنی برای ترجمه ندارد.' },
   translate_group_only: { en: 'Use /translate in a group: reply to a message or add a word/phrase after the command.', de: 'Verwende /translate in einer Gruppe: antworte auf eine Nachricht oder füge ein Wort/einen Ausdruck hinzu.', fa: 'دستور /translate را در گروه استفاده کنید: روی یک پیام ریپلای کنید یا بعد از دستور یک واژه/عبارت بنویسید.' },
   translate_too_long: { en: 'Please translate a message or phrase up to 3,000 characters.', de: 'Bitte übersetze eine Nachricht oder einen Ausdruck mit maximal 3.000 Zeichen.', fa: 'لطفاً پیام یا عبارتی حداکثر تا ۳۰۰۰ نویسه برای ترجمه ارسال کنید.' },
-  translate_already: { en: 'Already translated to {lang}:\n\n{translation}', de: 'Bereits in {lang} übersetzt:\n\n{translation}', fa: 'قبلاً به {lang} ترجمه شده:\n\n{translation}' },
   translate_rate_limit_minute: { en: 'Rate limit: max 10 translations per minute. Please wait.', de: 'Ratenlimit: max. 10 Übersetzungen pro Minute. Bitte warten.', fa: 'محدودیت نرخ: حداکثر ۱۰ ترجمه در دقیقه. لطفاً صبر کنید.' },
   translate_rate_limit_hour: { en: 'Group rate limit: max 50 translations per hour. Please wait.', de: 'Gruppen-Ratenlimit: max. 50 Übersetzungen pro Stunde. Bitte warten.', fa: 'محدودیت نرخ گروه: حداکثر ۵۰ ترجمه در ساعت. لطفاً صبر کنید.' },
   translate_rate_limit_day: { en: 'Daily limit: max 200 translations per day. Please wait.', de: 'Tageslimit: max. 200 Übersetzungen pro Tag. Bitte warten.', fa: 'محدودیت روزانه: حداکثر ۲۰۰ ترجمه در روز. لطفاً صبر کنید.' },
-  translate_working: { en: 'Translating to {lang}...', de: 'Übersetze nach {lang}...', fa: 'در حال ترجمه به {lang}...' },
   translate_pair_working: { en: 'Translating into Persian and English…', de: 'Übersetze ins Persische und Englische…', fa: 'در حال ترجمه به فارسی و انگلیسی…' },
-  translate_pair_title: { en: '🌐 Persian and English translations', de: '🌐 Persische und englische Übersetzungen', fa: '🌐 ترجمه فارسی و انگلیسی' },
-  translate_result: { en: 'Translation to {lang}:\n\n{translation}', de: 'Übersetzung nach {lang}:\n\n{translation}', fa: 'ترجمه به {lang}:\n\n{translation}' },
   translate_failed: { en: 'Translation failed. Please try again later.', de: 'Übersetzung fehlgeschlagen. Bitte später erneut versuchen.', fa: 'ترجمه ناموفق بود. لطفاً بعداً دوباره تلاش کنید.' },
 
   // Vocabulary admin (v2.1)
@@ -551,6 +551,7 @@ Dein Zugang wird erst deaktiviert, wenn der Satz exakt übereinstimmt.`,
 /faq – frequently asked questions
 /report – start writing a report (private chat)
 /dictionary – suggest a word for vocabulary quizzes
+/translate – show the original, Persian and English in a group
 /support – message the admin (private chat)
 /status – show the 7-day status grid (inside a group)
 /flag – reply to a report with it to flag it (3 flags invalidate it)
@@ -564,6 +565,7 @@ Everything else works with the buttons in the private chat with me. Commands are
 /faq – häufige Fragen
 /report – Bericht schreiben (privater Chat)
 /dictionary – Wort für Vokabelquiz vorschlagen
+/translate – Original, Persisch und Englisch in der Gruppe anzeigen
 /support – Nachricht an den Admin (privater Chat)
 /status – 7-Tage-Übersicht anzeigen (in einer Gruppe)
 /flag – als Antwort auf einen Bericht, um ihn zu melden (3 Meldungen machen ihn ungültig)
@@ -577,6 +579,7 @@ Alles andere läuft über die Buttons im privaten Chat mit mir. Groß-/Kleinschr
 /faq – پرسش‌های متداول
 /report – نوشتن گزارش (چت خصوصی)
 /dictionary – واژه برای کویز واژگان پیشنهاد دادن
+/translate – نمایش متن اصلی، ترجمه فارسی و انگلیسی در گروه
 /support – پیام به ادمین (چت خصوصی)
 /status – نمایش جدول ۷ روزه (داخل گروه)
 /flag – روی یک گزارش ریپلای کنید تا گزارش شود (۳ گزارش، آن را باطل می‌کند)
@@ -685,15 +688,24 @@ export const BEGINNER_FAQ_CONTEXT = [
   },
 ];
 
-export const ADMIN_HELP = `🛠 Admin only
-/panel – admin panel in private chat (inbox, broadcast, summary, groups, excuses, limits, backup)
-/backup – send a backup file of the whole database (private chat)
-/addgroup – inside a group: register it as a level group (A2 / B1 / B2-C1)
-/addgroup exclusive – private group: no queue, no seat limit, no kicking of joiners; you add people yourself
-/removegroup – inside a group: unregister it
+export const GROUP_ADMIN_HELP = `🛠 Group administration
+/addgroup – register this group and select A2, B1 or B2-C1
+/addgroup exclusive – register an invite-only group with manual admission
+/removegroup – unregister this group
 /invalidate – reply to a report to invalidate it
-/kick – reply to a member's message (or use /kick USER_ID) to permanently ban them from this group
-/unban – reply to the banned user's message (or use /unban USER_ID) to remove the ban; they must request a new invite`;
+/kick ID – ban a member from this group
+/unban ID – lift this group's ban. The user must request a new invite`;
+
+export const ADMIN_HELP = `🛠 Bot administrator
+/panel – open the private admin panel, including Suggestions and Group admission
+/backup – export saved business records in private
+/aitest – view AI routes and remaining local quotas\n/clearuserhistory ID – reset a designated test account
+/ban ID and /unban ID in private – block or restore bot access
+/restore ID – reinstate a user after a consent withdrawal and require new consent
+/lockgroup and /unlockgroup – pause or resume admissions in a group, or open the private picker
+/d_themes and /e_themes – pause or resume daily topics, or open the private picker
+
+${GROUP_ADMIN_HELP}`;
 
 export function t(lang, key, vars = {}) {
   const entry = S[key];
@@ -711,5 +723,10 @@ export function getDefaultRules(lang) {
 }
 
 export function helpText(lang, includeAdmin = false) {
-  return t(lang, 'help_general') + (includeAdmin ? '\n\n' + ADMIN_HELP : '');
+  const extra = {
+    en: '/suggestions – Bugs and Recommendations (private chat)\n/points – Points display paused',
+    de: '/suggestions – Fehler und Empfehlungen (privater Chat)\n/points – Punkteanzeige pausiert',
+    fa: '/suggestions – اشکال‌ها و پیشنهادهای بهبود (چت خصوصی)\n/points – نمایش امتیازها موقتاً غیرفعال است',
+  };
+  return t(lang, 'help_general') + '\n' + (extra[lang] || extra.en) + (includeAdmin ? '\n\n' + ADMIN_HELP : '');
 }

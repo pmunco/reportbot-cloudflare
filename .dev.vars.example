@@ -1,0 +1,18 @@
+# Local development with a TEST bot only. Set deployed variables separately.
+BOT_TOKEN=
+ADMIN_ID=
+WEBHOOK_SECRET=
+ANNOUNCE_CHANNEL_ID=
+ANNOUNCE_CHANNEL_USERNAME=
+# Set only the flags that match accounts you have verified.
+GROQ_API_KEY=
+GROQ_FREE_PLAN_CONFIRMED=false
+CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED=false
+OPENROUTER_API_KEY=
+OPENROUTER_ZDR_ONLY_CONFIRMED=false
+OPENROUTER_DATA_COLLECTION_DENIED=false
+GEMINI_API_KEY=
+GEMINI_FREE_TIER_NO_BILLING_CONFIRMED=false
+GEMINI_SERVICE_ELIGIBILITY_CONFIRMED=false
+# Comma-separated numeric Telegram IDs of your own non-admin test accounts.
+TEST_USER_IDS=

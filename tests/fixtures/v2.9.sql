@@ -1,3 +1,4 @@
+-- Effective v2.9 schema. The old runtime skipped the duplicate ALTER for answer_text.
 CREATE TABLE IF NOT EXISTS groups (
     chat_id INTEGER PRIMARY KEY,
     title TEXT NOT NULL
@@ -374,5 +375,5 @@ CREATE TABLE IF NOT EXISTS report_comprehension_answers (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (quiz_id, user_id, question_index)
 );
-ALTER TABLE report_comprehension_answers ADD COLUMN answer_text TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_report_quiz_answers_score ON report_comprehension_answers(quiz_id, user_id, is_correct);

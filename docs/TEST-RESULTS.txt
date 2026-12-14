@@ -1,0 +1,29 @@
+ReportBot 3.1   /   14 December 2026
+Local verification on Linux with Node 24, Wrangler 4.173.1 and Miniflare.
+
+204 automated tests passed with no failures or skipped tests.
+Seven Worker checks passed with local D1 and simulated external responses.
+  1  Boot, webhook authentication, private admin panel and duplicate updates
+  2  Theme controls with Telegram's shortened command entity
+  3  Reading link, original report and three private answers
+  4  Paused points, suggestions, AI quota and admission lock
+  5  Signed private Menu, tampered data and replay protection
+  6  Immediate delivery to two groups without waiting for cron\n  7  Test profile reset, independent member data and new onboarding
+
+The suite includes v2.9 and populated v3.0 migrations, repeated initialization,
+backup and restore, access checks, 29 command names, duplicate confirmations,
+Telegram 429 backoff, personal admin submissions, priority ordering and release
+publication followed by another scheduler run. AI failures in tests are simulated.
+
+Compressed Worker dry-run size is about 373 KiB, up from 285 KiB.
+Group jobs checkpoint per group instead of per batch. A bounded first batch
+uses up to six group sends, then cron handles unfinished work. Release setup
+skips repeated draft maintenance. The roadmap export is generated on demand.
+Live latency, production quotas, AI quality, Telegram client behavior and
+Windows execution have not been tested. No production service was changed.
+
+The v3.1 suite includes checks for the two PDF attachments, four language paths, admin
+preview, test account isolation, transaction rollback, expired and replayed
+buttons, provider order, model choice, redirect refusal, local quota reporting,
+zero-price OpenRouter and optional setup. Earlier package markers suppress duplicate announcements. Two separate rules PDFs account for
+most of the bundle increase. No new scheduled jobs or D1 tables are needed.

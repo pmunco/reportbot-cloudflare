@@ -7,16 +7,16 @@
 @font-face { font-family: Noto; src: url('file:///usr/share/fonts/truetype/noto/NotoSans-Bold.ttf'); font-weight: 700; }
 @font-face { font-family: NotoArabic; src: url('file:///usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf'); font-weight: 400; }
 @font-face { font-family: NotoArabic; src: url('file:///usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf'); font-weight: 700; }
-@page { size: A4; margin: 18mm 18mm 20mm; @bottom-center { content: "Strenger Lehrer  •  Community & Data Rules  •  " counter(page); color: #64748b; font: 8pt Noto; } }
+@page { size: A4; margin: 18mm 18mm 20mm; @bottom-center { content: "Strenger Lehrer  •  " counter(page); color: #64748b; font: 8pt Noto; } }
 * { box-sizing: border-box; }
-body { font-family: Noto, sans-serif; color: #18212f; font-size: 9.5pt; line-height: 1.48; }
+body { font-family: Noto, sans-serif; color: #18212f; font-size: 9.4pt; line-height: 1.39; }
 h1 { font-size: 23pt; line-height: 1.15; margin: 0 0 5mm; color: #14253d; }
-h2 { font-size: 13pt; margin: 6mm 0 2mm; color: #12615b; }
+h2 { font-size: 13pt; margin: 4mm 0 1.6mm; color: #12615b; }
 h3 { font-size: 10pt; margin: 3.5mm 0 1.2mm; color: #263c55; }
 p { margin: 0 0 2.3mm; }
-.intro { background: #edf6f5; border-left: 4px solid #23877c; padding: 4mm; margin: 4mm 0 5mm; border-radius: 2mm; }
+.intro { background: #edf6f5; border-left: 4px solid #23877c; padding: 3mm; margin: 3mm 0 4mm; border-radius: 2mm; }
 .small { color: #536274; font-size: 8.5pt; }
-li { margin: 0 0 1.8mm; padding-left: 1mm; }
+li { margin: 0 0 1.4mm; padding-left: 1mm; }
 ol, ul { margin: 1.5mm 0 3mm; padding-left: 6mm; }
 .link { color: #12615b; font-weight: bold; }
 .lang-tag { font-size: 8pt; color: #12615b; font-weight: bold; letter-spacing: 1px; margin-bottom: 2mm; }
@@ -31,6 +31,10 @@ hr { border: 0; border-top: 1px solid #d7e0e8; margin: 6mm 0; }
 .fa ol, .fa ul { padding-left: 0; padding-right: 6mm; }
 .fa li { padding-left: 0; padding-right: 1mm; }
 .fa .small { font-family: NotoArabic, sans-serif; }
+.intro,li { break-inside: avoid; }
+h2,h3 { break-after: avoid; }
+a { color: #12615b; }
+.fa h1 { line-height: 1.6; }
 </style>
 </head>
 <body>
@@ -65,7 +69,12 @@ hr { border: 0; border-top: 1px solid #d7e0e8; margin: 6mm 0; }
   </ul>
   <p><b>Phone number:</b> Telegram does not automatically provide your phone number to the bot. It is available to the bot only if you explicitly share your contact or otherwise send it in a message.</p>
   <p>The information is used to operate the learning service, maintain groups and learning records, provide requested AI features, support moderation, review activity, troubleshoot problems and improve the bot. Administrators can access relevant user activity and stored AI conversations through the bot’s administration tools.</p>
-  <p>When you use an AI feature, the text you submit may be sent to the AI provider configured for that feature so it can produce a response, revision, translation or quiz. Do not submit passwords, financial details, or other sensitive information that is not needed for learning.</p>
+  <div class="intro">
+  <b>How AI processes your writing</b>
+  <p>Groq, Cloudflare or OpenRouter may process your request. If one fails, another may receive the same text. Keep names, contact details, passwords and confidential or sensitive information out of your writing.</p>
+  <p><b>Optional Gemini review.</b> Only choose this for one fictional, non-personal draft. Under <a href="https://ai.google.dev/gemini-api/terms">Google’s terms</a>, people may review the input and response and Google may use them to train models. The bot’s deletion and retention periods do not control Google’s copies.</p>
+  <p>You must be 18 or older in a <a href="https://ai.google.dev/gemini-api/docs/available-regions">supported country</a> outside the EEA, UK and Switzerland. To skip Gemini, type directly. Cancel before sending to withdraw your choice. Standard review remains available.</p>
+  </div>
 
   <h2>Retention and administrator access</h2>
   <p>Learning, activity and content records may be kept for up to <b>two years from the date they are created</b>. Some operational records may be removed earlier, and administrators may delete records earlier when they choose. A minimal account identifier and reason needed to enforce an active bot or group ban may be retained while that restriction remains active; this access-control record is not used as learning or activity history.</p>
@@ -85,7 +94,7 @@ hr { border: 0; border-top: 1px solid #d7e0e8; margin: 6mm 0; }
   <p>Before you start, check the announcements channel: <span class="link">https://t.me/strengerlehrerchannel</span>.</p>
   <p>While using the bot, open <b>Help → FAQ</b> for common questions or use <b>AI Support → Ask your question</b> for a direct conversation with the bot. You can return to <b>Rules</b> at any time to review this policy or begin the withdrawal process.</p>
   <hr>
-  <p><b>Acceptance:</b> By pressing <b>“I have read the document, continue”</b> in the bot, you confirm that you have read this document and agree to all of the conditions above.</p>
+  <p><b>Acceptance:</b> By pressing <b>the acceptance button</b> in the bot, you confirm that you have read this document and agree to all of the conditions above.</p>
 </section>
 
 <section class="page-break fa" lang="fa" dir="rtl">
@@ -119,7 +128,12 @@ hr { border: 0; border-top: 1px solid #d7e0e8; margin: 6mm 0; }
   </ul>
   <p><b>شماره تلفن:</b> تلگرام شماره تلفن شما را به‌صورت خودکار در اختیار ربات قرار نمی‌دهد. شماره تلفن فقط زمانی برای ربات قابل دسترسی است که خودتان مخاطب یا شماره‌تان را صریحاً به اشتراک بگذارید یا آن را در پیام ارسال کنید.</p>
   <p>این اطلاعات برای اجرای خدمات آموزشی، مدیریت گروه‌ها و سوابق یادگیری، ارائه قابلیت‌های هوش مصنوعی که درخواست می‌کنید، مدیریت و نظارت بر رفتار کاربران، بررسی فعالیت‌ها، رفع مشکلات و بهبود ربات استفاده می‌شود. مدیران می‌توانند به فعالیت‌های مرتبط کاربران و گفتگوهای ذخیره‌شده با هوش مصنوعی از طریق ابزارهای مدیریتی ربات دسترسی داشته باشند.</p>
-  <p>هنگام استفاده از قابلیت‌های هوش مصنوعی، متنی که ارسال می‌کنید ممکن است برای تولید پاسخ، بازنویسی، ترجمه یا آزمون به ارائه‌دهنده هوش مصنوعی تنظیم‌شده برای آن قابلیت ارسال شود. رمز عبور، اطلاعات مالی یا اطلاعات حساس و غیرضروری را ارسال نکنید.</p>
+  <div class="intro">
+  <b>پردازش متن با هوش مصنوعی</b>
+  <p>درخواست شما ممکن است به Groq، Cloudflare یا OpenRouter فرستاده شود. در صورت بروز مشکل، همان متن ممکن است برای سرویس دیگری ارسال شود. نام، اطلاعات تماس، رمز و اطلاعات محرمانه یا حساس را وارد نکنید.</p>
+  <p><b>بررسی اختیاری با Gemini</b> فقط برای یک تمرین خیالی و بدون اطلاعات شخصی است. طبق <a href="https://ai.google.dev/gemini-api/terms">شرایط گوگل</a>، ممکن است افراد متن و پاسخ را بازبینی کنند و گوگل آن‌ها را برای آموزش مدل‌ها به کار ببرد. زمان نگهداری و حذف اطلاعات در ربات شامل نسخه‌های گوگل نمی‌شود.</p>
+  <p>باید حداقل ۱۸ سال داشته باشید و در <a href="https://ai.google.dev/gemini-api/docs/available-regions">کشور مجاز</a> خارج از منطقهٔ اقتصادی اروپا، بریتانیا و سوئیس باشید. برای بررسی عادی مستقیماً بنویسید. پیش از ارسال می‌توانید با دکمهٔ لغو از انتخاب خود منصرف شوید.</p>
+  </div>
 
   <h2>مدت نگهداری اطلاعات و دسترسی مدیران</h2>
   <p>سوابق آموزشی، فعالیت‌ها و محتوای ارسالی ممکن است حداکثر تا <b>دو سال از تاریخ ایجاد هر سابقه</b> نگهداری شوند. برخی سوابق عملیاتی ممکن است زودتر حذف شوند و مدیران نیز می‌توانند هر زمان اطلاعات را زودتر پاک کنند. شناسه حداقلی حساب و دلیل لازم برای اجرای یک مسدودسازی فعال در ربات یا گروه ممکن است تا زمانی که آن محدودیت فعال است نگهداری شود؛ این سابقه کنترلی برای تاریخچه آموزشی یا فعالیت استفاده نمی‌شود.</p>
@@ -139,7 +153,7 @@ hr { border: 0; border-top: 1px solid #d7e0e8; margin: 6mm 0; }
   <p>پیش از شروع، کانال اطلاع‌رسانی را بررسی کنید: <span class="link">https://t.me/strengerlehrerchannel</span>.</p>
   <p>هنگام استفاده از ربات، از مسیر <b>Help ← FAQ</b> پاسخ پرسش‌های رایج را ببینید یا از مسیر <b>AI Support ← Ask your question</b> مستقیماً با ربات گفتگو کنید. هر زمان می‌توانید به بخش <b>Rules</b> برگردید و این سند را دوباره بخوانید یا فرایند انصراف را آغاز کنید.</p>
   <hr>
-  <p><b>تأیید و پذیرش:</b> با فشردن دکمه <b>«I have read the document, continue»</b> در ربات، تأیید می‌کنید که این سند را خوانده‌اید و تمام شرایط بالا را می‌پذیرید.</p>
+  <p><b>تأیید و پذیرش:</b> با فشردن دکمه <b>تأیید مطالعهٔ سند</b> در ربات، تأیید می‌کنید که این سند را خوانده‌اید و تمام شرایط بالا را می‌پذیرید.</p>
 </section>
 </body>
 </html>

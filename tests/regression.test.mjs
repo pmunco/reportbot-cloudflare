@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { test } from 'node:test';
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import * as ai from '../src/ai.js';
@@ -35,6 +35,114 @@ function sqliteD1() {
     return obj;
   }, async batch(statements) { return Promise.all(statements.map(s => s.run())); }, close() { sqlite.close(); } };
 }
+
+const AI_TEST_DB = sqliteD1();
+await ensureSchema(AI_TEST_DB);
+beforeEach(async () => {
+  await AI_TEST_DB.prepare("DELETE FROM bot_state WHERE key LIKE 'ai_quota:%'").run();
+});
+const aiEnv = (env = {}) => ({
+  DB: AI_TEST_DB,
+  GROQ_FREE_PLAN_CONFIRMED: 'true',
+  CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true',
+  OPENROUTER_ZDR_ONLY_CONFIRMED: 'true',
+  OPENROUTER_DATA_COLLECTION_DENIED: 'true',
+  ...env,
+});
+
+test('AI quota cleanup removes old UTC buckets and preserves the current day', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.setState(D, 0, 'ai_quota:groq:requests:2026-12-12', '4');
+    await db.setState(D, 0, 'ai_quota:groq:requests:2026-12-13', '2');
+    await db.setState(D, 0, 'ai_quota:groq:requests-minute:2026-12-13:202612131234', '1');
+    await db.pruneAiQuotaState(D, '2026-12-13');
+    assert.equal(await db.getState(D, 0, 'ai_quota:groq:requests:2026-12-12'), null);
+    assert.equal(await db.getState(D, 0, 'ai_quota:groq:requests:2026-12-13'), '2');
+    assert.equal(await db.getState(D, 0, 'ai_quota:groq:requests-minute:2026-12-13:202612131234'), '1');
+  } finally { D.close(); }
+});
+
+test('AI free-plan confirmation is mandatory before Groq or Cloudflare inference', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText({ DB: AI_TEST_DB, GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }, 'Hello'),
+      /free-plan confirmation missing: GROQ_FREE_PLAN_CONFIRMED/
+    );
+    await assert.rejects(
+      ai.generateText({ DB: AI_TEST_DB, AI: { run: async () => { calls++; return { response: 'should not run' }; } }, AI_PROVIDER_ORDER: 'cloudflare' }, 'Hello'),
+      /free-plan confirmation missing: CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED/
+    );
+  });
+  assert.equal(calls, 0);
+});
+
+test('AI minute quota reservations use a minute-specific bucket and preserve the original output cap', async () => {
+  const started = new Date();
+  await mockFetch(async (url, opts) => {
+    assert.match(url, /api\.groq\.com/);
+    assert.equal(JSON.parse(opts.body).max_tokens, 4096);
+    return openAI('ready');
+  }, async () => {
+    const result = await ai.generateText(aiEnv({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }), 'Hello');
+    assert.equal(result.text, 'ready');
+  });
+  const finished = new Date();
+  const day = started.toISOString().slice(0, 10);
+  const minuteKeys = [...new Set([started, finished].map(value => value.toISOString().slice(0, 16).replace(/:/g, '')))];
+  const requestCounts = await Promise.all(minuteKeys.map(minute =>
+    db.getState(AI_TEST_DB, 0, `ai_quota:groq:requests-minute:${day}:${minute}`)
+  ));
+  const tokenCounts = await Promise.all(minuteKeys.map(minute =>
+    db.getState(AI_TEST_DB, 0, `ai_quota:groq:tokens-minute:${day}:${minute}`)
+  ));
+  assert.equal(requestCounts.filter(value => value === '1').length, 1);
+  assert.ok(tokenCounts.some(value => Number(value) > 4096));
+});
+
+test('AI quota cleanup removes prior UTC buckets but preserves current-day and unrelated state', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await db.setState(D, 0, 'ai_quota:groq:requests:2026-12-12', '7');
+    await db.setState(D, 0, 'ai_quota:groq:requests:2026-12-13', '4');
+    await db.setState(D, 55, 'ai_quota:groq:requests:2026-12-12', '2');
+    await db.setState(D, 0, 'unrelated-setting', 'keep');
+    await db.pruneAiQuotaState(D, '2026-12-13');
+    assert.equal(await db.getState(D, 0, 'ai_quota:groq:requests:2026-12-12'), null);
+    assert.equal(await db.getState(D, 0, 'ai_quota:groq:requests:2026-12-13'), '4');
+    assert.equal(await db.getState(D, 55, 'ai_quota:groq:requests:2026-12-12'), '2');
+    assert.equal(await db.getState(D, 0, 'unrelated-setting'), 'keep');
+  } finally { D.close(); }
+});
+
+test('AI daily quota exhaustion stops inference before contacting the provider', async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  await db.reserveAiQuota(AI_TEST_DB, `ai_quota:groq:requests:${day}`, 450, 450);
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }), 'Hello'),
+      /application free quota exhausted \(requests\)/
+    );
+  });
+  assert.equal(calls, 0);
+});
+
+test('AI quota reservations are atomic under concurrent requests', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    const reservations = await Promise.all(Array.from({ length: 20 }, () =>
+      db.reserveAiQuota(D, 'ai_quota:test:2026-12-13', 1, 5)
+    ));
+    assert.equal(reservations.filter(item => item.allowed).length, 5);
+    assert.equal(reservations.filter(item => !item.allowed).length, 15);
+    assert.equal(Number(await db.getState(D, 0, 'ai_quota:test:2026-12-13')), 5);
+  } finally { D.close(); }
+});
 test('i18n dictionary contains no duplicate top-level translation keys', async () => {
   const source = await readFile(new URL('../src/i18n.js', import.meta.url), 'utf8');
   const match = source.match(/const S = \{([\s\S]*?)\n\};\n\nexport/);
@@ -58,7 +166,7 @@ test('v2.9 i18n handles literal strings and removes redundant PDF language-order
 });
 
 test('v2.9 report revision extracts quoted idioms from AI feedback into the vocabulary list', async () => {
-  const env = {
+  const env = aiEnv({
     AI_PROVIDER_ORDER: 'cloudflare',
     AI: { run: async () => ({ response: {
       revised: 'Berichte um halb sechs sind eine ganz andere Hausnummer.',
@@ -67,29 +175,29 @@ test('v2.9 report revision extracts quoted idioms from AI feedback into the voca
       related: false, explanations: [],
       vocabulary: [{ german: 'Berichte', meaning_fa: 'گزارش‌ها', meaning_en: 'reports', meaning_de: 'Berichte' }],
     } }) },
-  };
+  });
   const result = await ai.reviseReport(env, { text: 'Berichte um halb sechs sind eine ganz andere Hausnummer.', level: 'A2', lang: 'en' });
   assert.ok(result.vocabulary.some(x => x.german === 'ganz andere Hausnummer'));
 });
 
 test('v2.9 /translate generates Persian and English results together', async () => {
-  const env = {
+  const env = aiEnv({
     AI_PROVIDER_ORDER: 'cloudflare',
     AI: { run: async (_model, input) => {
       assert.match(input.messages[0].content, /independently into Persian and English/);
       return { response: { translation_fa: 'گزارش‌ها متفاوت هستند.', translation_en: 'The reports are different.' } };
     } },
-  };
+  });
   assert.deepEqual(await ai.translateMessageBoth(env, 'Die Berichte sind anders.'), {
     fa: 'گزارش‌ها متفاوت هستند.', en: 'The reports are different.',
   });
 });
 
 test('v2.9 dictionary sentence shortcut extracts a German idiom instead of storing the whole sentence', async () => {
-  const env = {
+  const env = aiEnv({
     AI_PROVIDER_ORDER: 'cloudflare',
     AI: { run: async () => ({ response: { term: 'ganz andere Hausnummer' } }) },
-  };
+  });
   assert.equal(await ai.extractDictionaryTerm(env, 'Berichte um halb sechs sind echt noch mal eine ganz andere Hausnummer!'),
     'ganz andere Hausnummer');
 });
@@ -112,45 +220,48 @@ test('v2.9 revised report is sent as a Telegram monospace preformatted block', a
 });
 
 test('native Cloudflare alone can revise reports and return object JSON', async () => {
-  const env = { AI: { run: async (_model, input) => { assert.equal(input.response_format.type, 'json_object'); assert.equal('signal' in input, false); return {response:{revised:'Ich lerne Deutsch.',feedback:'Good',related:true}}; } } };
+  const env = aiEnv({ AI: { run: async (_model, input) => { assert.equal(input.response_format.type, 'json_object'); assert.equal('signal' in input, false); return {response:{revised:'Ich lerne Deutsch.',feedback:'Good',related:true}}; } } });
   assert.equal((await ai.reviseReport(env,{text:'Ich lernen Deutsch.',level:'A2',lang:'en'})).provider,'cloudflare');
 });
 test('plain-text FAQ and announcements respect FAQ override and do not request JSON', async () => {
   await mockFetch(async (url, opts) => { assert.match(url,/groq/); const body=JSON.parse(opts.body); assert.equal('response_format' in body,false); return openAI('Hallo!'); },async()=>{
-    const env={GROQ_API_KEY:'fake',AI_FAQ_PROVIDER_ORDER:'groq',AI_PROVIDER_ORDER:'nvidia'};
+    const env=aiEnv({GROQ_API_KEY:'fake',AI_FAQ_PROVIDER_ORDER:'groq',AI_PROVIDER_ORDER:'nvidia'});
     assert.equal((await ai.groqSupportChat(env,'de','A2',1,'Hallo',[],[],[])).response,'Hallo!');
+    // These are two separate interactions; reset the local minute budget to
+    // model a later minute without sleeping in the regression suite.
+    await AI_TEST_DB.prepare("DELETE FROM bot_state WHERE key LIKE 'ai_quota:groq:%'").run();
     assert.equal((await ai.generateAnnouncement(env,'intro')).text,'Hallo!');
   });
 });
 test('translation extracts translated content and honors configured order', async () => {
   await mockFetch(async (url,opts)=>{assert.match(url,/groq/);assert.equal(JSON.parse(opts.body).response_format.type,'json_object');return openAI('{"translation":"Hello"}');},async()=>{
-    assert.equal(await ai.translateMessage({GROQ_API_KEY:'fake',AI_PROVIDER_ORDER:'groq'},'Hallo','en'),'Hello');
+    assert.equal(await ai.translateMessage(aiEnv({GROQ_API_KEY:'fake',AI_PROVIDER_ORDER:'groq'}),'Hallo','en'),'Hello');
   });
 });
 test('provider failover covers HTTP errors and semantically invalid JSON', async()=>{
   await mockFetch(async(url)=>url.includes('groq')?new Response('bad key',{status:401}):openAI('{"revised":""}'),async()=>{
-    const env={AI_PROVIDER_ORDER:'groq,nvidia,cloudflare',GROQ_API_KEY:'fake',NVIDIA_API_KEY:'fake',AI:{run:async()=>({response:'{"revised":"Ich bin da."}'})}};
+    const env=aiEnv({AI_PROVIDER_ORDER:'groq,nvidia,cloudflare',GROQ_API_KEY:'fake',NVIDIA_API_KEY:'fake',AI:{run:async()=>({response:'{"revised":"Ich bin da."}'})}});
     assert.equal((await ai.reviseReport(env,{text:'Ich bin da.',level:'A2'})).provider,'cloudflare');
   });
 });
 test('JSON mode rejected by endpoint retries without response_format',async()=>{
   let calls=0;
   await mockFetch(async(url,opts)=>{calls++;return JSON.parse(opts.body).response_format?new Response('unsupported',{status:400}):openAI('{"theme":"Familie","prompt":"Wer?"}');},async()=>{
-    assert.equal((await ai.makeTheme({GROQ_API_KEY:'fake'},'A2')).theme,'Familie');assert.equal(calls,2);
+    assert.equal((await ai.makeTheme(aiEnv({GROQ_API_KEY:'fake'}),'A2')).theme,'Familie');assert.equal(calls,2);
   });
 });
 test('native provider timeout fails over even if binding ignores cancellation',async()=>{
-  const env={AI_PROVIDER_ORDER:'cloudflare,groq',AI:{run:()=>new Promise(()=>{})},GROQ_API_KEY:'fake'};
+  const env=aiEnv({AI_PROVIDER_ORDER:'cloudflare,groq',AI:{run:()=>new Promise(()=>{})},GROQ_API_KEY:'fake'});
   await mockFetch(async()=>openAI('{"ok":true}'),async()=>{assert.equal((await ai.generateJson(env,'json',{timeoutMs:100,budgetMs:1000})).provider,'groq');});
 });
 test('empty response is rejected; unconfigured error is explicit',async()=>{
   await assert.rejects(ai.generateText({},'Hello'),/No AI provider configured/);
-  await assert.rejects(ai.generateText({AI:{run:async()=>({})}},'Hello'),/cloudflare/);
+  await assert.rejects(ai.generateText(aiEnv({AI:{run:async()=>({})}}),'Hello'),/cloudflare/);
 });
 test('dictionary malformed choices fall through to next provider',async()=>{
   const word={word:'Haus',fa:'خانه',en:'house',de:'Gebäude',wrong_fa:['الف','ب','پ'],wrong_en:['a','b','c'],wrong_de:['a','b','c']};
   await mockFetch(async()=>openAI('{"word":"Haus"}'),async()=>{
-    const result=await ai.translateWord({AI_PROVIDER_ORDER:'groq,cloudflare',GROQ_API_KEY:'fake',AI:{run:async()=>({response:word})}},'Haus');assert.equal(result.en,'house');assert.equal(result.wrong_fa.length,3);
+    const result=await ai.translateWord(aiEnv({AI_PROVIDER_ORDER:'groq,cloudflare',GROQ_API_KEY:'fake',AI:{run:async()=>({response:word})}}),'Haus');assert.equal(result.en,'house');assert.equal(result.wrong_fa.length,3);
   });
 });
 test('fresh D1 schema, existing schema migration, draft persistence and FAQ/history/ban functions',async()=>{
@@ -265,34 +376,48 @@ test('translation quota events are included in database backups', async () => {
     assert.match(backup.sql, /INSERT INTO translation_usage_events/);
   } finally { D.close(); }
 });
-test('connection diagnostics reports configured and skipped providers without exposing keys',async()=>{
-  const result=await ai.checkProviders({AI:{run:async()=>({response:{ok:true}})}});const cloudflare=result.findIndex(x=>x.startsWith('✅ cloudflare:'));const groq=result.findIndex(x=>x.startsWith('❌ groq:'));assert.ok(cloudflare>=0);assert.ok(groq>cloudflare);assert.ok(result[0].startsWith('✅ WORKING'));assert.ok(result.some(x=>x.startsWith('❌ NOT WORKING')));
+test('AI diagnostics are configuration-only and never send inference requests', async () => {
+  let calls = 0;
+  const result = await ai.checkProviders({
+    GROQ_API_KEY: 'must-not-be-exposed',
+    GROQ_FREE_PLAN_CONFIRMED: 'true',
+    AI: { run: async () => { calls++; throw new Error('must not run'); } },
+  });
+  assert.equal(calls, 0);
+  assert.match(result[0], /no inference requests sent/i);
+  assert.ok(result.some(line => line.includes('groq: configured for free routing')));
+  assert.ok(result.some(line => line.includes('nvidia:')));
+  assert.doesNotMatch(result.join('\n'), /must-not-be-exposed/);
 });
 
 
-test('current default model IDs are used for NVIDIA, Gemini and Cloudflare', async () => {
-  await mockFetch(async (url, opts) => {
-    const body = JSON.parse(opts.body);
-    if (url.includes('integrate.api.nvidia.com')) {
-      assert.equal(body.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
-      return openAI('ok');
-    }
-    if (url.includes('generativelanguage.googleapis.com')) {
-      assert.match(url, /models\/gemini-3\.5-flash-lite:generateContent/);
-      return Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] });
-    }
-    throw new Error('unexpected URL');
-  }, async () => {
-    assert.equal((await ai.generateText({ NVIDIA_API_KEY: ' fake ', AI_PROVIDER_ORDER: 'nvidia' }, 'Hello')).text, 'ok');
-    assert.equal((await ai.generateText({ GEMINI_API_KEY: 'fake', AI_PROVIDER_ORDER: 'gemini' }, 'Hello')).text, 'ok');
+test('Generic requests cannot activate NVIDIA, Gemini or Token Harbor', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ NVIDIA_API_KEY: 'fake', AI_PROVIDER_ORDER: 'nvidia' }), 'Hello'),
+      /NVIDIA-hosted NIM API catalog access is for prototyping/
+    );
+    await assert.rejects(
+      ai.generateText(aiEnv({ GEMINI_API_KEY: 'fake', GEMINI_FREE_TIER_NO_BILLING_CONFIRMED: 'true', AI_PROVIDER_ORDER: 'gemini' }), 'Hello', { providerConsents: { gemini: true } }),
+      /GEMINI_SERVICE_ELIGIBILITY_CONFIRMED/
+    );
+    await assert.rejects(
+      ai.generateText(aiEnv({ TOKENHARBOR_API_KEY: 'fake', TOKENHARBOR_FREE_MODE_CONFIRMED: 'true', TOKENHARBOR_MODEL: 'openai/gpt-oss-20b:free', AI_PROVIDER_ORDER: 'tokenharbor' }), 'Hello', { providerConsents: { tokenharbor: true } }),
+      /Token Harbor free-route disclosure and verified per-user consent storage are implemented/
+    );
   });
+  assert.equal(calls, 0);
+});
 
-  const result = await ai.generateJson({ AI: { run: async (model, input) => {
+test('approved Cloudflare free model is used with the D1 quota guard', async () => {
+  const result = await ai.generateJson(aiEnv({ AI: { run: async (model, input) => {
     assert.equal(model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
     assert.equal(input.response_format.type, 'json_object');
     return { response: { ok: true } };
-  } } }, 'Return JSON');
+  } } }), 'Return JSON');
   assert.equal(result.data.ok, true);
+  assert.equal(result.provider, 'cloudflare');
 });
 
 test('provider diagnostics retain useful safe HTTP error details without exposing credentials', async () => {
@@ -300,124 +425,160 @@ test('provider diagnostics retain useful safe HTTP error details without exposin
     error: { message: 'No endpoints found for model openrouter/free' }
   }, { status: 404 }), async () => {
     await assert.rejects(
-      ai.generateText({ OPENROUTER_API_KEY: 'sk-test-secret-value', AI_PROVIDER_ORDER: 'openrouter' }, 'Hello'),
+      ai.generateText(aiEnv({ OPENROUTER_API_KEY: 'sk-test-secret-value', AI_PROVIDER_ORDER: 'openrouter' }), 'Hello'),
       /openrouter \[openrouter\/free\] HTTP 404: No endpoints found for model openrouter\/free/
     );
   });
 
-  await mockFetch(async () => Response.json({
-    error: { message: 'Invalid x-api-key: sk-test-secret-value' }
-  }, { status: 401 }), async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return Response.json({ error: 'should not be called' }, { status: 401 }); }, async () => {
     await assert.rejects(
-      ai.generateText({ ANTHROPIC_API_KEY: 'sk-test-secret-value', AI_PROVIDER_ORDER: 'anthropic' }, 'Hello'),
-      /anthropic HTTP 401: ANTHROPIC_API_KEY was rejected/
+      ai.generateText(aiEnv({ ANTHROPIC_API_KEY: 'sk-test-secret-value', AI_PROVIDER_ORDER: 'anthropic' }), 'Hello'),
+      /No AI provider configured/
     );
   });
+  assert.equal(calls, 0);
 });
 
 test('Cloudflare inference errors and malformed response shapes are diagnosed clearly', async () => {
   await assert.rejects(
-    ai.generateText({ AI: { run: async () => { throw new Error('Model not found: retired model'); } }, AI_PROVIDER_ORDER: 'cloudflare' }, 'Hello'),
+    ai.generateText(aiEnv({ AI: { run: async () => { throw new Error('Model not found: retired model'); } }, AI_PROVIDER_ORDER: 'cloudflare' }), 'Hello'),
     /cloudflare model @cf\/meta\/llama-3\.3-70b-instruct-fp8-fast inference failed: Model not found: retired model/
   );
   await assert.rejects(
-    ai.generateText({ AI: { run: async () => ({ success: false, errors: [{ message: 'Model is unavailable' }] }) }, AI_PROVIDER_ORDER: 'cloudflare' }, 'Hello'),
+    ai.generateText(aiEnv({ AI: { run: async () => ({ success: false, errors: [{ message: 'Model is unavailable' }] }) }, AI_PROVIDER_ORDER: 'cloudflare' }), 'Hello'),
     /cloudflare model @cf\/meta\/llama-3\.3-70b-instruct-fp8-fast inference failed: Model is unavailable/
   );
 });
 
 
+test('OpenRouter is blocked unless account-level ZDR-only and data-collection denial are confirmed', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ OPENROUTER_API_KEY: 'fake', OPENROUTER_ZDR_ONLY_CONFIRMED: undefined, AI_PROVIDER_ORDER: 'openrouter' }), 'Hello'),
+      /privacy confirmation missing: OPENROUTER_ZDR_ONLY_CONFIRMED/
+    );
+    await assert.rejects(
+      ai.generateText(aiEnv({ OPENROUTER_API_KEY: 'fake', OPENROUTER_DATA_COLLECTION_DENIED: undefined, AI_PROVIDER_ORDER: 'openrouter' }), 'Hello'),
+      /privacy confirmation missing: OPENROUTER_DATA_COLLECTION_DENIED/
+    );
+  });
+  assert.equal(calls, 0);
+});
+
 test('OpenRouter migrates the retired free model override to openrouter/free', async () => {
   await mockFetch(async (url, opts) => {
     assert.match(url, /openrouter\.ai\/api\/v1\/chat\/completions/);
-    assert.equal(JSON.parse(opts.body).model, 'openrouter/free');
-    assert.equal(JSON.parse(opts.body).response_format.type, 'json_object');
+    const body = JSON.parse(opts.body);
+    assert.equal(body.model, 'openrouter/free');
+    assert.equal(body.provider.zdr, true);
+    assert.equal(body.provider.data_collection, 'deny');
+    assert.equal(body.response_format.type, 'json_object');
     return openAI('{"ok":true}');
   }, async () => {
-    const result = await ai.generateJson({
+    const result = await ai.generateJson(aiEnv({
       OPENROUTER_API_KEY: 'fake',
       OPENROUTER_MODEL: 'openai/gpt-oss-20b:free',
       AI_PROVIDER_ORDER: 'openrouter',
-    }, 'Return JSON');
+    }), 'Return JSON');
     assert.equal(result.provider, 'openrouter');
     assert.equal(result.data.ok, true);
   });
 });
 
-test('Anthropic uses the current Authorization header and API version', async () => {
-  await mockFetch(async (url, opts) => {
-    assert.equal(url, 'https://api.anthropic.com/v1/messages');
-    assert.equal(opts.headers.Authorization, 'Bearer fake-anthropic-key');
-    assert.equal(opts.headers['x-api-key'], undefined);
-    assert.equal(opts.headers['anthropic-version'], '2026-10-21');
-    return Response.json({ content: [{ type: 'text', text: 'ready' }] });
-  }, async () => {
-    const result = await ai.generateText({
-      ANTHROPIC_API_KEY: 'fake-anthropic-key',
-      AI_PROVIDER_ORDER: 'anthropic',
-    }, 'Hello');
-    assert.equal(result.text, 'ready');
+test('Anthropic is removed and can never be selected', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ ANTHROPIC_API_KEY: 'fake', AI_PROVIDER_ORDER: 'anthropic' }), 'Hello'),
+      /No AI provider configured/
+    );
   });
+  assert.equal(calls, 0);
+  const source = await readFile(new URL('../src/ai.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /anthropicChat|ANTHROPIC_API_KEY|api\.anthropic\.com/);
 });
 
-test('NVIDIA uses the current NIM model ID', async () => {
-  await mockFetch(async (url, opts) => {
-    assert.equal(url, 'https://integrate.api.nvidia.com/v1/chat/completions');
-    assert.equal(JSON.parse(opts.body).model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
-    return openAI('ready');
-  }, async () => {
-    const result = await ai.generateText({
-      NVIDIA_API_KEY: 'fake',
-      AI_PROVIDER_ORDER: 'nvidia',
-    }, 'Hello');
-    assert.equal(result.text, 'ready');
+test('NVIDIA adapter remains present but production inference is denied', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ NVIDIA_API_KEY: 'fake', AI_PROVIDER_ORDER: 'nvidia' }), 'Hello'),
+      /NVIDIA-hosted NIM API catalog access is for prototyping/
+    );
   });
+  assert.equal(calls, 0);
+  const source = await readFile(new URL('../src/ai.js', import.meta.url), 'utf8');
+  assert.match(source, /integrate\.api\.nvidia\.com/);
 });
 
-test('AI diagnostics sort successful providers above failures and unconfigured providers', async () => {
-  await mockFetch(async (url, opts) => {
-    if (url.includes('groq.com')) return openAI('{"ok":true}');
-    if (url.includes('integrate.api.nvidia.com')) {
-      return Response.json({ error: { message: 'Model is retired' } }, { status: 410 });
-    }
-    if (url.includes('openrouter.ai')) return openAI('{"ok":true}');
-    throw new Error(`Unexpected provider URL: ${url}`);
-  }, async () => {
-    const result = await ai.checkProviders({
-      GROQ_API_KEY: 'fake',
-      NVIDIA_API_KEY: 'fake',
-      OPENROUTER_API_KEY: 'fake',
-      AI_PROVIDER_ORDER: 'groq,nvidia,openrouter',
-    });
-    const firstFailed = result.findIndex(line => line.startsWith('❌ '));
-    const firstUnconfigured = result.findIndex(line => line.startsWith('❌ ') && line.includes(': not configured'));
-    const groq = result.findIndex(line => line.startsWith('✅ groq:'));
-    const openrouter = result.findIndex(line => line.startsWith('✅ openrouter:'));
-    const nvidia = result.findIndex(line => line.startsWith('❌ nvidia:'));
-    assert.ok(groq > 0 && openrouter > 0);
-    assert.ok(groq < firstFailed && openrouter < firstFailed);
-    assert.ok(nvidia >= firstFailed);
-    assert.ok(firstUnconfigured > nvidia);
-    assert.ok(result[0].startsWith('✅ WORKING (2)'));
+test('Dahl and TokenRouter adapters remain present but are blocked from production routing', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ DAHL_API_KEY: 'fake', AI_PROVIDER_ORDER: 'dahl' }), 'Hello'),
+      /balance cannot reliably distinguish free grant tokens/
+    );
+    await assert.rejects(
+      ai.generateText(aiEnv({ TOKENROUTER_API_KEY: 'fake', AI_PROVIDER_ORDER: 'tokenrouter' }), 'Hello'),
+      /upstream model inference may be billed/
+    );
   });
+  assert.equal(calls, 0);
 });
 
-
-test('NVIDIA migrates the retired v2 model override to the active default', async () => {
-  await mockFetch(async (url, opts) => {
-    assert.equal(url, 'https://integrate.api.nvidia.com/v1/chat/completions');
-    assert.equal(JSON.parse(opts.body).model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
-    return openAI('ready');
-  }, async () => {
-    const result = await ai.generateText({
-      NVIDIA_API_KEY: 'fake',
-      NVIDIA_MODEL: 'nvidia/nemotron-3-nano-30b-a3b',
-      AI_PROVIDER_ORDER: 'nvidia',
-    }, 'Hello');
-    assert.equal(result.text, 'ready');
-  });
+test('AI provider diagnostics identify eligible and blocked providers without live calls', async () => {
+  let calls = 0;
+  const result = await ai.checkProviders(aiEnv({
+    GROQ_API_KEY: 'fake',
+    NVIDIA_API_KEY: 'fake', OPENROUTER_API_KEY: 'fake',
+    AI: { run: async () => { calls++; throw new Error('must not run'); } },
+  }));
+  assert.equal(calls, 0);
+  assert.ok(result.some(line => line.includes('groq: configured for free routing')));
+  assert.ok(result.some(line => line.includes('nvidia: NVIDIA-hosted NIM')));
+  assert.ok(result.some(line => line.includes('openrouter: configured for free routing')));
 });
 
+test('unapproved model overrides are rejected before provider inference', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('should not run'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ GROQ_API_KEY: 'fake', GROQ_MODEL: 'some-paid-model', AI_PROVIDER_ORDER: 'groq' }), 'Hello'),
+      /model override is not approved for free-only inference/
+    );
+    await assert.rejects(
+      ai.generateText(aiEnv({ OPENROUTER_API_KEY: 'fake', OPENROUTER_MODEL: 'openai/gpt-4o', AI_PROVIDER_ORDER: 'openrouter' }), 'Hello'),
+      /only OpenRouter free model routes are permitted/
+    );
+  });
+  assert.equal(calls, 0);
+});
+
+test('AI inference fails closed when D1 quota storage is unavailable', async () => {
+  let calls = 0;
+  await mockFetch(async () => { calls++; return openAI('ready'); }, async () => {
+    await assert.rejects(
+      ai.generateText(aiEnv({ DB: undefined, GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }), 'Hello'),
+      /AI quota database is unavailable/
+    );
+  });
+  assert.equal(calls, 0);
+});
+
+test('provider endpoint overrides cannot redirect private prompts', async () => {
+  await mockFetch(async (url) => {
+    assert.equal(url, 'https://api.groq.com/openai/v1/chat/completions');
+    return openAI('safe');
+  }, async () => {
+    const result = await ai.generateText(aiEnv({
+      GROQ_API_KEY: 'fake', GROQ_URL: 'https://attacker.example/v1/chat/completions',
+      AI_PROVIDER_ORDER: 'groq',
+    }), 'Hello');
+    assert.equal(result.text, 'safe');
+  });
+});
 
 test('Telegram announcement formatter converts Markdown to Telegram HTML', () => {
   assert.equal(ai.toTelegramHtml('**Title**\n- first item\n- second item'),
@@ -437,7 +598,7 @@ test('announcement draft generation is Groq-first and returns Telegram HTML', as
     }));
   }, async () => {
     const result = await ai.generateAnnouncementDrafts(
-      { GROQ_API_KEY: 'fake' },
+      aiEnv({ GROQ_API_KEY: 'fake' }),
       [{ slug: 'intro', title: 'Intro', source: 'Welcome users.' }]
     );
     assert.equal(result.provider, 'groq');
@@ -624,6 +785,8 @@ test('group broadcast resumes at the rate-limited group without duplicating late
     assert.equal(job.failed, 0);
     assert.deepEqual(calls, [-1001, -1002]);
 
+    assert.ok(job.retry_at>0);
+    await D.prepare("UPDATE group_broadcasts SET retry_at=0 WHERE id=?").bind(jobId).run();
     await seats.groupBroadcastTick(bot, { DB: D });
     job = await db.getGroupBroadcast(D, jobId);
     assert.equal(job.status, 'done');
@@ -660,10 +823,10 @@ test('each Worker version queues a one-time deployment notice in each user langu
     const env = { DB: D, CF_VERSION_METADATA: { id: 'version-2026-12-12' } };
     await seats.deliveryTick(bot, env);
     assert.deepEqual(delivered.map(x => x.chatId), [11, 22, 33]);
-    assert.match(delivered[0].text, /ربات به نسخه v2\.9\.0 به‌روزرسانی شد/);
+    assert.match(delivered[0].text, /ربات به نسخه v3\.1 به‌روزرسانی شد/);
     assert.match(delivered[0].text, /\/start/);
-    assert.match(delivered[1].text, /bot has been updated to v2\.9\.0/);
-    assert.match(delivered[2].text, /Bot wurde auf v2\.9\.0 aktualisiert/);
+    assert.match(delivered[1].text, /bot has been updated to v3\.1/);
+    assert.match(delivered[2].text, /Bot wurde auf v3\.1 aktualisiert/);
     const notice = await db.getDeploymentNotice(D, 'version-2026-12-12');
     assert.equal(notice.status, 'done');
     // A second cron tick for the same Worker version must not send duplicate notices.
@@ -697,15 +860,15 @@ test('v2.9 release metadata creates a versioned draft and one admin review remin
     assert.equal((await db.getReleaseReminderStates(D, 99)).length, 1, 'opened notices are no longer treated as pending');
     assert.equal(await db.claimState(D, 0, pendingReminders[0].key, 'sending:9999999999', 180), false,
       'opening a reminder keeps the idempotency marker and prevents it being resent');
-    assert.match(reminder.text, /Strenger Lehrer v2\.9\.0 deployed/);
-    assert.match(reminder.text, /not been published automatically/);
+    assert.match(reminder.text, /Strenger Lehrer v3\.1 deployed/);
+    assert.doesNotMatch(reminder.text, /automatically|Please review/);
     const drafts = await db.listAnnouncementDrafts(D, 10);
     const draft = drafts.find(x => x.slug === 'release-worker-version-v2-7');
     assert.ok(draft, 'deployment creates an editable release draft');
-    assert.match(draft.title, /v2\.9\.0/);
-    assert.match(draft.text, /نسخه ربات: v2\.9\.0/);
+    assert.match(draft.title, /v3\.1/);
+    assert.match(draft.text, /نسخه ربات: v3\.1/);
     assert.match(draft.text, /Strenger Lehrer/);
-    assert.match(draft.text, /\/translate/);
+    assert.match(draft.text, /\/start/);
     assert.doesNotMatch(draft.text, /پنل ادمین|گزارش مکالمات|CSV|بکاپ|لاگ مدیریتی/i);
     const button = reminder.extra.reply_markup.inline_keyboard[0][0];
     assert.equal(button.callback_data, `a:annopen:${draft.id}`);
@@ -720,7 +883,7 @@ test('v2.8 channel announcement footer always stamps the current version without
   const second = withVersionFooter(`${first}\n\n<i>📦 نسخه ربات: v2.4.1</i>`, '2.9.0');
   assert.equal((second.match(/نسخه ربات:/g) || []).length, 1);
   assert.match(second, /نسخه ربات: v2\.9\.0/);
-  assert.equal(APP_VERSION, '2.9.0');
+  assert.equal(APP_VERSION, '3.1');
 });
 
 test('v2.6 AI conversation logs distinguish AI Support, report revisions and dictionary exchanges', async () => {
@@ -827,7 +990,7 @@ test('revision prompt requests a faithful user-language translation and revisedR
     assert.match(request.messages[0].content, /Translate the revised German report faithfully/);
     return openAI(JSON.stringify(payload));
   }, async () => {
-    const result = await ai.reviseReport({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }, {
+    const result = await ai.reviseReport(aiEnv({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }), {
       text: 'Heute ich gehe Arbeit.', level: 'A2', lang: 'fa',
     });
     assert.equal(result.translation, payload.translation);
@@ -844,7 +1007,7 @@ test('translateWords returns one translated dictionary batch with quiz distracto
     assert.match(request.messages[0].content, /Translate each exact German word or phrase/);
     return openAI(JSON.stringify({ items: [item] }));
   }, async () => {
-    const result = await ai.translateWords({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }, ['die Entscheidung']);
+    const result = await ai.translateWords(aiEnv({ GROQ_API_KEY: 'fake', AI_PROVIDER_ORDER: 'groq' }), ['die Entscheidung']);
     assert.equal(result.length, 1);
     assert.equal(result[0].fa, 'تصمیم');
     assert.equal(result[0].wrong_en.length, 3);
@@ -1283,7 +1446,7 @@ test('v2.6 official Strenger Lehrer brand is used in bot prompts and release dra
   }
   assert.match(ai, /Strenger Lehrer/);
   assert.match(seatsSource, /Strenger Lehrer \$\{versionLabel\} deployed/);
-  assert.match(release, /APP_VERSION = '2\.9\.0'/);
+  assert.match(release, /APP_VERSION = '3\.1'/);
 });
 
 
@@ -1322,8 +1485,8 @@ test('v2.6 direct Contact Admin action exists only in Help and AI Support has no
 test('v2.6 admins can use AI Support without learner onboarding', async () => {
   const source = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
   const aiSource = await readFile(new URL('../src/ai.js', import.meta.url), 'utf8');
-  assert.match(source, /const user = isAdmin\(ctx\.from\.id\) \? await getUser\(ctx\) : await gate\(ctx\)/);
-  assert.match(source, /const userRecord = isAdmin\(ctx\.from\.id\) \? await getUser\(ctx\) : await gate\(ctx\)/);
+  assert.match(source, /const user = isAdmin\(ctx\.from\.id\) && supportRoute \? await getUser\(ctx\) : await gate\(ctx\)/);
+  assert.match(source, /const userRecord = isAdmin\(ctx\.from\.id\) && aiSupportState \? await getUser\(ctx\) : await gate\(ctx\)/);
   assert.match(source, /isAdmin\(user\.user_id\) \? false : await db\.isGroqBanned/);
   assert.match(source, /BEGINNER_FAQ_CONTEXT/);
   assert.match(aiSource, /filterPublicSupportContext/);
@@ -1358,8 +1521,8 @@ test('v2.6 AI Support filters admin-only context and refuses admin-feature quest
 });
 
 test('v2.8 channel release notes are limited to user-facing features', async () => {
-  assert.ok(RELEASE_NOTES.includes('/translate'));
-  assert.ok(RELEASE_NOTES.includes('/dictionary'));
+  assert.ok(RELEASE_NOTES.includes('/start'));
+  assert.ok(RELEASE_NOTES.includes('امتیاز'));
   assert.doesNotMatch(RELEASE_NOTES, /پنل ادمین|ارسال همگانی|بکاپ|گزارش مکالمات|CSV|کلید API|Groq|Cloudflare/i);
   assert.match(ai.toTelegramHtml('**Update**\n* simpler chat'), /<b>Update<\/b>/);
   const privateSource = await readFile(new URL('../src/private.js', import.meta.url), 'utf8');
@@ -1383,7 +1546,8 @@ test('v2.6 invite link message is replaced after a new invite and removed after 
       },
     } };
     await seats.sendInvite(bot, { DB: D }, 44, 'A2', 'https://t.me/+example');
-    assert.deepEqual(events[0], ['delete', 44, 123]);
+    assert.equal(events[0][0], 'send');
+    assert.deepEqual(events[1], ['delete', 44, 123]);
     assert.equal(await db.getState(D, 44, 'group_invite_message_id'), '456');
     const indexSource = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
     assert.match(indexSource, /deleteMessage\(user\.id, inviteMessageId\)/);
@@ -1445,7 +1609,7 @@ test('announcement preview and publish both use the draft historical version', a
   assert.match(source, /announcement_history_v26_seeded/);
   assert.match(source, /listAnnouncementDrafts\(env\.DB, 10\)/);
   assert.match(source, /allDrafts\.slice\(0, 5\)/);
-  assert.match(source, /Showing the 5 most recent drafts/);
+  assert.match(source, /Latest 5/);
 });
 
 test('v2.8.1 bilingual PDF consent is versioned, localized, and withdrawal requires typed confirmation', async () => {
@@ -1848,7 +2012,7 @@ test('v2.8 announcement section has three actions and drafts screen shows only f
   assert.match(menu, /a:menu/);
   assert.equal((menu.match(/\.text\(/g) || []).length, 3);
   assert.match(source, /const drafts = allDrafts\.slice\(0, 5\)/);
-  assert.match(source, /This screen does not delete older saved drafts/);
+  assert.doesNotMatch(source, /This screen does not delete older saved drafts/);
 });
 
 test('v2.8 dictionary, AI logs, bans and analytics survive additive schema initialization and are backed up', async () => {
@@ -1879,7 +2043,7 @@ test('v2.8 dictionary, AI logs, bans and analytics survive additive schema initi
 test('v2.8 moderation commands are group-admin-only and default rules/labels are corrected', async () => {
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const kickStart = source.indexOf("bot.command('kick'");
-  const unbanStart = source.indexOf("bot.command('unban'", kickStart);
+  const unbanStart = source.indexOf("bot.chatType(['group', 'supergroup']).command('unban'", kickStart);
   const addGroupStart = source.indexOf("bot.command('addgroup'", unbanStart);
   const kickBlock = source.slice(kickStart, unbanStart);
   const unbanBlock = source.slice(unbanStart, addGroupStart);
@@ -1924,14 +2088,14 @@ test('v2.9 AI comprehension generator validates three German open-ended question
     expected_answer: 'Weil es spät war.',
     accepted_answers: ['Es war schon spät.'],
   }));
-  const env = {
+  const env = aiEnv({
     AI_PROVIDER_ORDER: 'cloudflare',
     AI: { run: async (_model, input) => {
       assert.match(input.messages[0].content, /OPEN-ENDED/);
       assert.doesNotMatch(input.messages[0].content, /\"options\"\\s*:|correct_index|four answer choices/);
       return { response: { questions } };
     } },
-  };
+  });
   const result = await ai.generateComprehensionQuiz(env, 'Der Bericht beschreibt einen normalen Tag in Berlin.');
   assert.equal(result.questions.length, 3);
   assert.equal(result.questions[2].expected_answer, 'Weil es spät war.');
@@ -1951,10 +2115,10 @@ test('v2.9 typed comprehension grading accepts exact answers and semantically ch
   const question = { question: 'Warum ging er nach Hause?', expected_answer: 'Weil es spät war.', accepted_answers: [] };
   assert.equal((await ai.gradeComprehensionAnswer({}, question, 'Weil es spät war.')).correct, true);
   let calls = 0;
-  const env = { AI_PROVIDER_ORDER: 'cloudflare', AI: { run: async () => {
+  const env = aiEnv({ AI_PROVIDER_ORDER: 'cloudflare', AI: { run: async () => {
     calls++;
     return { response: { correct: true, feedback: 'Gut umschrieben.' } };
-  } } };
+  } } });
   const result = await ai.gradeComprehensionAnswer(env, question, 'Er ging nach Hause, da es schon spät geworden war.');
   assert.equal(result.correct, true);
   assert.equal(calls, 1);
@@ -1978,4 +2142,32 @@ test('v2.8.1 every report, reminder and seat invite verifies the Telegram destin
   assert.match(learning, /getChat\(group\.chat_id\)[\s\S]*?\['group', 'supergroup'\]/);
   assert.match(seatsSource, /getChat\(g\.chat_id\)[\s\S]*?\['group', 'supergroup'\]/);
   assert.match(seatsSource, /Skipping reminders for unverified chat/);
+});
+
+test('getUserGroup uses the same non-exclusive-first ordering as getUserGroups', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await D.prepare("INSERT INTO groups (chat_id, title) VALUES (1, 'Exclusive'), (2, 'A2')").run();
+    await D.prepare("INSERT INTO level_groups (chat_id, level, capacity, created_at) VALUES (1, 'EXCL', 10, '2026-01-01'), (2, 'A2', 10, '2026-01-02')").run();
+    await D.prepare("INSERT INTO members (chat_id, user_id, username, joined_at) VALUES (1, 9001, 'student', '2026-01-01'), (2, 9001, 'student', '2026-01-01')").run();
+    const groups = await db.getUserGroups(D, 9001);
+    const selected = await db.getUserGroup(D, 9001);
+    assert.equal(groups[0].level, 'A2');
+    assert.equal(selected.level, groups[0].level);
+  } finally { D.close(); }
+});
+
+test('canRequestLevel rejects only when the user is banned from every destination group', async () => {
+  const D = sqliteD1();
+  try {
+    await ensureSchema(D);
+    await D.prepare("INSERT INTO level_groups (chat_id, level, capacity, created_at) VALUES (11, 'B1', 10, '2026-01-01'), (12, 'B1', 10, '2026-01-02')").run();
+    await D.prepare("INSERT INTO group_bans (chat_id, user_id, is_active, banned_by, reason, created_at) VALUES (11, 9002, 1, 1, 'test', 1)").run();
+    const partiallyBanned = await seats.canRequestLevel({ DB: D }, 9002, 'B1');
+    assert.deepEqual(partiallyBanned, { allowed: true, reason: null });
+    await D.prepare("INSERT INTO group_bans (chat_id, user_id, is_active, banned_by, reason, created_at) VALUES (12, 9002, 1, 1, 'test', 1)").run();
+    const fullyBanned = await seats.canRequestLevel({ DB: D }, 9002, 'B1');
+    assert.deepEqual(fullyBanned, { allowed: false, reason: 'banned' });
+  } finally { D.close(); }
 });

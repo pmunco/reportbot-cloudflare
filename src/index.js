@@ -1,3 +1,8 @@
+import { registerTestReset } from './test-reset.js';
+import { registerLocks } from './locks.js';
+import { admit, allowedActivity, finishDepartures } from './admission.js';
+import { syncMenu, menuPath, handleMenu } from './menu.js';
+import { registerThemeCommands } from './themes.js';
 import { Bot, InlineKeyboard } from 'grammy';
 import { DateTime } from 'luxon';
 import * as db from './db.js';
@@ -23,14 +28,33 @@ function markSeen(key) {
   seen.add(key);
 }
 
+function validWebhookSecret(secret) {
+  return typeof secret === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(secret);
+}
+
+function equalWebhookSecret(expected, received) {
+  if (typeof received !== 'string' || expected.length !== received.length) return false;
+  let difference = 0;
+  for (let i = 0; i < expected.length; i++) {
+    difference |= expected.charCodeAt(i) ^ received.charCodeAt(i);
+  }
+  return difference === 0;
+}
+
 const isGroup = (ctx) => ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 async function cleanup(database) {
+  await database.prepare('DELETE FROM webhook_updates WHERE received_at < ?').bind(seats.nowSec() - 2*86400).run();
+  await database.prepare(`DELETE FROM bot_state WHERE chat_id=0 AND
+    (key GLOB 'translation_*_[0-9]*_??' OR key GLOB 'group_translate_dictionary_*')
+    AND json_valid(value) AND json_extract(value,'$.created_at') <
+      CASE WHEN key GLOB 'translation_*' THEN ? ELSE ? END`).bind(Date.now()-86400000,seats.nowSec()-86400).run();
   const cutoff = DateTime.now().setZone(logic.TEHRAN).minus({ days: RETENTION_DAYS }).toISODate();
   await db.deleteOldReports(database, cutoff);
   await db.deleteOldEvents(database, seats.nowSec() - 14 * 86400);
   await db.deleteOldTranslationUsageEvents(database, Date.now() - 86400000);
+  await db.pruneAiQuotaState(database);
   const twoYearsAgo = DateTime.now().setZone(logic.TEHRAN).minus({ years: 2 });
   await db.purgeExpiredPersonalRecords(database, Math.floor(twoYearsAgo.toSeconds()), twoYearsAgo.toISODate());
 }
@@ -41,7 +65,7 @@ async function cleanup(database) {
  */
 async function reportError(bot, env, err) {
   const e = err?.error ?? err;
-  console.error('Bot error:', e);
+  console.error('Bot error:', e?.description || e?.message || 'Unknown error');
   try {
     let last = 0;
     try { last = Number((await db.getState(env.DB, 0, 'last_error_ts')) || 0); } catch { /* db down */ }
@@ -61,7 +85,7 @@ async function reportError(bot, env, err) {
   } catch { /* ignore */ }
 }
 
-function createBot(env, executionCtx = null) {
+export function createBot(env, executionCtx = null) {
   const cfg = {};
   if (env.API_ROOT) cfg.client = { apiRoot: env.API_ROOT };
   if (cachedBotInfo) cfg.botInfo = cachedBotInfo;     // skips getMe on every update
@@ -72,6 +96,15 @@ function createBot(env, executionCtx = null) {
   // the command itself is not useful chat history; meaningful replies/results stay.
   bot.use(async (ctx, next) => {
     const m = ctx.message;
+    // Telegram command entities stop at a hyphen, e.g. /d in /d-themes.
+    const alias = m?.text?.match(/^\/(d-themes|e-themes)(@[A-Za-z0-9_]+)?(?=\s|$)/i);
+    // A hyphen terminates Telegram's command entity. Never pass a retired
+    // suffix to the bilingual translator as though it were part of the word.
+    if (/^\/translate-/i.test(m?.text || '')) return;
+    if (alias) {
+      m.text = alias[0].replace('-', '_') + m.text.slice(alias[0].length);
+      m.entities = [{ type: 'bot_command', offset: 0, length: alias[0].length }, ...(m.entities || []).filter(e => e.offset >= alias[0].length)];
+    }
     const e = m?.entities?.find((x) => x.type === 'bot_command' && x.offset === 0);
     const commandMessage = e ? { chatId: m.chat.id, messageId: m.message_id } : null;
     if (e && m.text) {
@@ -80,17 +113,48 @@ function createBot(env, executionCtx = null) {
       const lowered = (at === -1 ? tok : tok.slice(0, at)).toLowerCase() + (at === -1 ? '' : tok.slice(at));
       m.text = lowered + m.text.slice(e.length);
     }
-    if (commandMessage) {
+    if (commandMessage && m.text.includes('@')) {
+      const target = m.text.slice(0, e.length).split('@')[1];
+      if (target && target.toLowerCase() !== ctx.me.username.toLowerCase()) return;
+    }
+    if (ctx.chat?.type === 'private' && ctx.from) {
+      // A paused button must not cancel an active report, quiz or review.
+      if(ctx.callbackQuery?.data==='fb:points' || (commandMessage && /^\/points(?:@\w+)?(?:\s|$)/.test(m.text))) return next();
+      const data = ctx.callbackQuery?.data || '';
+      const command = m?.text?.split(/[\s@]/)[0];
+      if (commandMessage || (data && !data.startsWith('fb:'))) {
+        await db.delState(env.DB,0,`feedback_input_${ctx.from.id}`);
+      }
+      if ((commandMessage || data) && seats.isAdminId(env,ctx.from.id)) {
+        const modes = ['dict_edit','reply','ann_edit','ann_new','group_bcast_input','bcast','faq_add',
+          'faq_editq','faq_edita','grpm','rules_edit','texts_edit'];
+        const keys = modes.map(mode => mode+'_'+ctx.from.id);
+        await env.DB.prepare(`DELETE FROM bot_state WHERE chat_id=0 AND key IN (${keys.map(() => '?').join(',')})`)
+          .bind(...keys).run();
+      }
+      if (commandMessage ||
+          /^(?:fb:|review:|a:menu$|help$|faq$|menu$|ai_support$|sup$|rules:withdraw$)/.test(data)) {
+        await env.DB.prepare('DELETE FROM bot_state WHERE chat_id=0 AND key IN (?,?)')
+          .bind(`report_mode_${ctx.from.id}`,`report_words_${ctx.from.id}`).run();
+      }
+      if (['/start','/panel','/report','/help','/support','/faq','/suggestions','/points'].includes(command) ||
+          /^(?:fb:|review:)/.test(data) ||
+          /^(?:menu|help|ai_support|faq:ask|faqq:\d+|r:start|report|sup|a:menu)$/.test(data)) {
+        await env.DB.prepare('DELETE FROM bot_state WHERE chat_id=0 AND key IN (?,?,?)')
+          .bind(`report_quiz_active_${ctx.from.id}`,`ai_support_${ctx.from.id}`,`support_${ctx.from.id}`).run();
+      }
+    }
+    if (commandMessage?.messageId) {
       await bot.api.deleteMessage(commandMessage.chatId, commandMessage.messageId).catch(() => {});
     }
     await next();
   });
 
   bot.use(async (ctx, next) => {
-    if (!ctx.from || seats.isAdminId(env, ctx.from.id)) return next();
+    if (!ctx.from || ctx.chatMember || seats.isAdminId(env, ctx.from.id)) return next();
     let banned = false;
     try { banned = await db.isBotAccessBanned(env.DB, ctx.from.id); }
-    catch (e) { console.error('global access-ban check failed', e?.message || e); return next(); }
+    catch (e) { console.error('global access-ban check failed', e?.message || e); throw e; }
     if (!banned) return next();
     const user = await db.getUser(env.DB, ctx.from.id).catch(() => null);
     const key = user?.consent_withdrawn_at ? 'consent_withdrawn_blocked' : 'bot_access_banned';
@@ -147,7 +211,10 @@ function createBot(env, executionCtx = null) {
   };
 
   const helpers = {
+    defer: executionCtx?.waitUntil ? task=>executionCtx.waitUntil(task) : null,
     gate: async (ctx) => {
+      // Learning commands should offer the same onboarding as the Write report button.
+      if (ctx.chat?.type === 'private') return priv.gate(ctx);
       const user = await db.getUser(env.DB, ctx.from.id);
       if (!user) return null;
       if (user.consent_withdrawn_at) { await ctx.reply(t(user.lang || 'en', 'consent_withdrawn_blocked')).catch(() => {}); return null; }
@@ -213,6 +280,9 @@ function createBot(env, executionCtx = null) {
       }
     },
   };
+  registerTestReset(bot,env);
+  registerThemeCommands(bot, env);
+  registerLocks(bot, env);
   const learning = registerLearning(bot, env, helpers);
   const priv = registerPrivate(bot, env, learning, helpers);
 
@@ -325,8 +395,7 @@ ${htmlEscape(e?.description || e)}`);
     return say(ctx, 'kick', `🚫 ${userMention(target.id, target.first_name || target.username)} was permanently banned from this group. They cannot rejoin or receive another link until an admin uses /unban.`, { parse_mode: 'HTML' });
   });
 
-  bot.command('unban', async (ctx) => {
-    if (!isGroup(ctx)) return;
+  bot.chatType(['group', 'supergroup']).command('unban', async (ctx) => {
     if (!(await isChatAdmin(ctx))) return say(ctx, 'unban', '⛔ Admins only.');
     const target = resolveModerationTarget(ctx);
     if (!target) return say(ctx, 'unban', "🔓 Reply to the user's message with /unban, or use /unban USER_ID.");
@@ -437,13 +506,8 @@ ${htmlEscape(e?.description || e)}`);
     if (!wasIn && isIn && (newS === 'member' || newS === 'restricted')) {
       if (user.is_bot) return;
 
-      if (await db.isBotAccessBanned(env.DB, user.id)) {
-        try { await ctx.api.banChatMember(chat.id, user.id); } catch {}
-        await db.removeMember(env.DB, chat.id, user.id).catch(() => {});
-        return;
-      }
-      const consentUser = await db.getUser(env.DB, user.id).catch(() => null);
-      if (!hasCurrentConsent(consentUser)) {
+      const decision = await admit(bot, env, chat, user, upd.invite_link?.invite_link);
+      if (decision === 'consent') {
         const username = String(bot.botInfo?.username || env.BOT_USERNAME || '').replace(/^@/, '');
         const link = username ? `https://t.me/${username}?start=consent` : null;
         const promptKey = `consent_join_prompt_${user.id}`;
@@ -456,32 +520,7 @@ ${htmlEscape(e?.description || e)}`);
         return;
       }
 
-      if (await db.isGroupMemberBanned(env.DB, chat.id, user.id)) {
-        try { await ctx.api.banChatMember(chat.id, user.id); }
-        catch (e) { await seats.notifyAdmins(bot, env, `⚠️ A manually banned member rejoined group <code>${chat.id}</code>, but I could not re-ban them: ${htmlEscape(e?.description || e)}`, { parse_mode: 'HTML' }); }
-        await db.removeMember(env.DB, chat.id, user.id);
-        await db.logEvent(env.DB, 'manual_ban_rejoin_blocked', chat.id, user.id);
-        return;
-      }
-
-      if (lg && lg.level !== seats.EXCL && !seats.isAdminId(env, user.id)) {
-        const link = upd.invite_link?.invite_link;
-        const inv = link ? await db.getInvite(env.DB, link) : null;
-        const ok = inv && inv.status === 'active' && inv.user_id === user.id && inv.chat_id === chat.id;
-        if (!ok) {
-          try { await seats.kickUser(bot, chat.id, user.id); } catch (e) {
-            await seats.notifyAdmins(bot, env, `⚠️ Could not kick ${userMention(user.id, user.first_name || user.username)} from group <code>${chat.id}</code>: ${htmlEscape(e.description || e)}`, { parse_mode: 'HTML' });
-          }
-          await db.logEvent(env.DB, 'kick_uninvited', chat.id, user.id);
-          return;
-        }
-        await db.setInviteStatus(env.DB, inv.link, 'used');
-        try { await ctx.api.revokeChatInviteLink(chat.id, inv.link); } catch { /* ignore */ }
-        await db.updateUser(env.DB, user.id, { level: lg.level });
-      }
-
-      await db.registerGroup(env.DB, chat.id, chat.title);
-      await db.addMember(env.DB, chat.id, user.id, user.username || user.first_name, logic.todayTehran(), user.first_name || null);
+      if (decision !== 'joined') return;
       markSeen(`${chat.id}:${user.id}`);
       await db.logEvent(env.DB, 'join', chat.id, user.id);
       if (lg) await refreshDailyStatus(bot, env.DB, chat.id).catch(e => console.error('daily status refresh after join failed', e));
@@ -497,6 +536,7 @@ ${htmlEscape(e?.description || e)}`);
     }
 
     if (wasIn && !isIn) {
+      await db.delState(env.DB, chat.id, `pending_join_${user.id}`);
       await db.removeMember(env.DB, chat.id, user.id);
       seen.delete(`${chat.id}:${user.id}`);
       if (lg) {
@@ -570,14 +610,19 @@ ${htmlEscape(e?.description || e)}`);
       return;
     }
 
+    if (!await allowedActivity(env,chatId,ctx.from.id)) return;
+
     // Keep active learners from being mistaken for abandoned memberships by the two-year retention job.
     await db.touchMemberLastSeen(env.DB, chatId, ctx.from.id, seats.nowSec()).catch(e => console.warn('member activity timestamp failed', e?.message || e));
 
     // register group + member once per warm instance, in one DB round trip
     const key = `${chatId}:${ctx.from.id}`;
     if (!seen.has(key)) {
-      await db.touchMember(env.DB, chatId, ctx.chat.title, ctx.from.id,
-        ctx.from.username || ctx.from.first_name, logic.todayTehran(), ctx.from.first_name || null);
+      const lg = await db.getLevelGroup(env.DB,chatId);
+      if (!lg || lg.level === seats.EXCL || seats.isAdminId(env,ctx.from.id)) {
+        await db.touchMember(env.DB, chatId, ctx.chat.title, ctx.from.id,
+          ctx.from.username || ctx.from.first_name, logic.todayTehran(), ctx.from.first_name || null);
+      }
       markSeen(key);
       if (await db.getLevelGroup(env.DB, chatId)) {
         await refreshDailyStatus(bot, env.DB, chatId).catch(e => console.error('daily status refresh after member activity failed', e));
@@ -594,36 +639,81 @@ ${htmlEscape(e?.description || e)}`);
   return bot;
 }
 
+export async function processReceipt(env, id, executionCtx = null) {
+  const now = seats.nowSec();
+  const row = await env.DB.prepare(`UPDATE webhook_updates SET attempts=attempts+1,lease_until=?
+    WHERE update_id=? AND payload IS NOT NULL AND lease_until<=? AND attempts<3 RETURNING payload,attempts`)
+    .bind(now + 120,id,now).first();
+  if (!row) return false;
+  const update = JSON.parse(row.payload);
+  const bot = createBot(env, executionCtx);
+  await bot.init();
+  cachedBotInfo = bot.botInfo;
+  const activeChatId = update.message?.chat?.id ?? update.edited_message?.chat?.id
+    ?? update.callback_query?.message?.chat?.id ?? update.my_chat_member?.chat?.id ?? update.chat_member?.chat?.id;
+  if (activeChatId != null) await cleanupChatMessages(bot, env.DB, activeChatId, true).catch(e => console.error('Cleanup failed',e.message));
+  // Explicit handler errors may already have side effects. Report them, and only
+  // retry initialization failures or work interrupted before completion.
+  try { await bot.handleUpdate(update); } catch (e) { await reportError(bot,env,e); }
+  await env.DB.prepare('UPDATE webhook_updates SET payload=NULL,lease_until=0 WHERE update_id=? AND attempts=?')
+    .bind(id,row.attempts).run();
+  return true;
+}
+
+export async function recoverReceipts(env) {
+  const now = seats.nowSec();
+  const pending = await env.DB.prepare(`SELECT update_id,attempts,received_at FROM webhook_updates
+    WHERE payload IS NOT NULL AND lease_until<=? ORDER BY update_id LIMIT 2`).bind(now).all();
+  for (const row of pending.results) {
+    if (row.attempts >= 3 || row.received_at < now - 600) {
+      await env.DB.prepare('UPDATE webhook_updates SET payload=NULL WHERE update_id=? AND lease_until<=?')
+        .bind(row.update_id,now).run();
+      console.error('Interrupted update expired',row.update_id);
+    } else await processReceipt(env,row.update_id);
+  }
+}
+
 export default {
   async fetch(request, env, executionCtx) {
+    if (new URL(request.url).pathname===menuPath && !request.headers.has('x-telegram-bot-api-secret-token')) {
+      if(!validWebhookSecret(env.WEBHOOK_SECRET))return new Response(null,{status:503});
+      return handleMenu(request,env,async user=>{
+        const bot=createBot(env,executionCtx);
+        await bot.init();
+        // This authenticated endpoint can only invoke the caller's own /start.
+        await bot.handleUpdate({update_id:0,message:{message_id:0,from:user,chat:{id:user.id,type:'private'},
+          date:seats.nowSec(),text:'/start',entities:[{type:'bot_command',offset:0,length:6}]}});
+      });
+    }
     if (request.method !== 'POST') return new Response('Reportbot is running', { status: 200 });
-    if (env.WEBHOOK_SECRET && request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
+    const expectedSecret = typeof env.WEBHOOK_SECRET === 'string' ? env.WEBHOOK_SECRET : '';
+    if (!validWebhookSecret(expectedSecret)) {
+      console.error('Webhook rejected: WEBHOOK_SECRET is missing or invalid');
+      return new Response('Webhook not configured', { status: 503 });
+    }
+    const receivedSecret = request.headers.get('X-Telegram-Bot-Api-Secret-Token');
+    if (!equalWebhookSecret(expectedSecret, receivedSecret)) {
       return new Response('Unauthorized', { status: 401 });
     }
     let update;
     try { update = await request.json(); } catch { return new Response('Invalid JSON', { status: 400 }); }
     if (!Number.isSafeInteger(update?.update_id)) return new Response('Invalid update', { status: 400 });
-    // Acknowledge Telegram promptly; waitUntil keeps AI handling alive within the Worker limit.
-    const handle = async () => {
-      const bot = createBot(env, executionCtx);
-      try {
-        await ensureSchema(env.DB);
-        await bot.init();
-        if (!cachedBotInfo) cachedBotInfo = bot.botInfo;
-        const activeChatId = update.message?.chat?.id
-          ?? update.edited_message?.chat?.id
-          ?? update.callback_query?.message?.chat?.id
-          ?? update.my_chat_member?.chat?.id
-          ?? update.chat_member?.chat?.id;
-        if (activeChatId !== undefined && activeChatId !== null) {
-          await cleanupChatMessages(bot, env.DB, activeChatId, true)
-            .catch(e => console.error('message cleanup on action failed', e));
-        }
-        await bot.handleUpdate(update);
-      } catch (err) { await reportError(bot, env, err); }
-    };
-    if (executionCtx?.waitUntil) executionCtx.waitUntil(handle());
-    else await handle();
+    // Persist before acknowledging Telegram. A repeated POST for the same ID does
+    // not run the handler again, even if it arrives on a different Worker isolate.
+    try {
+      await ensureSchema(env.DB);
+      const accepted = await env.DB.prepare(`INSERT OR IGNORE INTO webhook_updates
+        (update_id,payload,received_at) VALUES (?,?,?)`)
+        .bind(update.update_id, JSON.stringify(update), seats.nowSec()).run();
+      if (accepted.meta.changes) {
+        const task = processReceipt(env, update.update_id, executionCtx).catch(e => console.error('Receipt pending',e.message));
+        if (executionCtx?.waitUntil) executionCtx.waitUntil(task);
+        else await task;
+      }
+    } catch (e) {
+      console.error('Webhook persistence unavailable',e.message);
+      return new Response('Retry later', { status: 503 });
+    }
     return new Response('ok');
   },
 
@@ -639,11 +729,18 @@ export default {
       try { await cleanup(env.DB); } catch (e) { console.error('cleanup failed', e); }
       try { await seats.sendAdminSummary(bot, env); } catch (e) { console.error('sendAdminSummary failed', e); }
     } else if (event.cron === '* * * * *') {     // every minute
+      try { await recoverReceipts(env); } catch (e) { console.error('Pending update retry',e.message); }
       try { await closeDueReportComprehensionQuizzes(bot, env.DB); } catch (e) { console.error('closeDueReportComprehensionQuizzes failed', e); }
+      // Recover a failed midnight send without spending AI quota or re-posting successful topics.
+      if (new Date(event.scheduledTime ?? Date.now()).getUTCMinutes() % 15 === 5) {
+        try { await postDailyThemes(bot, env); } catch (e) { console.error('Theme retry failed', e.message); }
+      }
+      try { await finishDepartures(bot, env); } catch (e) { console.error('Level cleanup', e.message); }
       try { await seats.expireInvites(bot, env); } catch (e) { console.error('expireInvites failed', e); }
       for (const l of Object.keys(seats.LEVELS)) {
         try { await seats.fillSeats(bot, env, l); } catch (e) { console.error(`fillSeats ${l} failed`, e); }
       }
+      try { await syncMenu(bot, env); } catch (e) { console.error('Menu sync failed', e.description || e.message); }
       try { await seats.deliveryTick(bot, env); } catch (e) { console.error('deliveryTick failed', e); }
       try { await cleanupDueMessages(bot, env.DB); } catch (e) { console.error('temporary message cleanup failed', e); }
       try { await seats.rehashTick(env); } catch (e) { console.error('rehashTick failed', e); }

@@ -1,3 +1,4 @@
+import { todayTehran } from './logic.js';
 /**
  * Database functions for D1
  */
@@ -62,19 +63,21 @@ export async function getReportByMessageId(db, chatId, messageId) {
 }
 
 export async function saveReport(db, chatId, userId, date, text, textHash, createdAt, themeBonus = 0, messageId = null) {
-  // Delete any invalid reports for this user on this date
-  await db.prepare(
-    'DELETE FROM reports WHERE chat_id = ? AND user_id = ? AND date = ? AND valid = 0'
-  ).bind(chatId, userId, date).run();
-
-  // Try to insert
-  const result = await db.prepare(
-    'INSERT INTO reports (chat_id, user_id, date, text, text_hash, created_at, valid, theme_bonus, message_id) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)'
-  ).bind(chatId, userId, date, text, textHash, createdAt, themeBonus, messageId).run();
-  if (result.meta.changes > 0) {
-    await db.prepare('UPDATE members SET last_seen_at = ? WHERE chat_id = ? AND user_id = ?')
-      .bind(Math.floor(Date.now() / 1000), chatId, userId).run();
-  }
+  const key = `${chatId}:${userId}:${date}`;
+  const statements = [
+    db.prepare('DELETE FROM reports WHERE chat_id=? AND user_id=? AND date=? AND valid=0').bind(chatId,userId,date),
+    db.prepare('INSERT INTO reports (chat_id,user_id,date,text,text_hash,created_at,valid,theme_bonus,message_id) VALUES (?,?,?,?,?,?,1,?,?)')
+      .bind(chatId,userId,date,text,textHash,createdAt,themeBonus,messageId),
+    db.prepare(`INSERT OR IGNORE INTO points_ledger(event_key,user_id,amount,reason,earned_day)
+      SELECT ?,user_id,1,'report',date FROM reports WHERE chat_id=? AND user_id=? AND date=? AND valid=1
+      AND message_id IS ?`).bind('report:'+key,chatId,userId,date,messageId),
+    db.prepare(`INSERT OR IGNORE INTO points_ledger(event_key,user_id,amount,reason,earned_day)
+      SELECT ?,user_id,theme_bonus,'theme',date FROM reports
+      WHERE chat_id=? AND user_id=? AND date=? AND valid=1 AND theme_bonus>0`).bind('theme:'+key,chatId,userId,date),
+    db.prepare('UPDATE members SET last_seen_at=? WHERE chat_id=? AND user_id=?')
+      .bind(Math.floor(Date.now()/1000),chatId,userId),
+  ];
+  const [, result] = await db.batch(statements);
   return result.meta.changes > 0;
 }
 
@@ -285,7 +288,7 @@ export async function removeLevelGroup(db, chatId) {
 export async function getUserGroups(db, userId) {
   const r = await db.prepare(
     `SELECT lg.* FROM members m JOIN level_groups lg ON lg.chat_id = m.chat_id WHERE m.user_id = ?
-     ORDER BY (lg.level = 'EXCL'), lg.created_at`
+     ORDER BY (lg.level = 'EXCL'), lg.created_at, lg.chat_id`
   ).bind(userId).all();
   return r.results || [];
 }
@@ -304,13 +307,13 @@ export async function queuePosition(db, userId) {
   const r = await db.prepare(
     `SELECT COUNT(*) c FROM queue
      WHERE level = (SELECT level FROM queue WHERE user_id = ?)
-       AND rowid <= (SELECT rowid FROM queue WHERE user_id = ?)`
+       AND (joined_at, user_id) <= (SELECT joined_at, user_id FROM queue WHERE user_id = ?)`
   ).bind(userId, userId).first();
   return r?.c || 0;
 }
 
 export async function peekQueue(db, level) {
-  return await db.prepare('SELECT * FROM queue WHERE level = ? ORDER BY rowid LIMIT 1').bind(level).first();
+  return await db.prepare('SELECT * FROM queue WHERE level = ? ORDER BY joined_at, user_id LIMIT 1').bind(level).first();
 }
 
 export async function peekQueueForGroup(db, level, chatId) {
@@ -321,7 +324,9 @@ export async function peekQueueForGroup(db, level, chatId) {
          SELECT 1 FROM group_bans b
          WHERE b.chat_id = ? AND b.user_id = q.user_id AND b.is_active = 1
        )
-     ORDER BY q.rowid LIMIT 1`
+     AND NOT EXISTS (SELECT 1 FROM bot_access_bans b WHERE b.user_id=q.user_id AND b.is_active=1)
+       AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.user_id=q.user_id AND i.status='active')
+     ORDER BY q.joined_at, q.user_id LIMIT 1`
   ).bind(level, chatId).first();
 }
 
@@ -469,6 +474,64 @@ export async function setState(db, chatId, key, value) {
   ).bind(chatId, key, value).run();
 }
 
+/**
+ * Atomically reserves a bounded amount from a daily AI quota.
+ * The reservation is intentionally not refunded after a failed provider call:
+ * provider-side rate limits may count failed requests too, and conservative
+ * accounting prevents concurrent requests from exceeding the free allowance.
+ */
+export async function reserveAiQuota(db, key, amount, limit) {
+  const quotaKey = String(key || '').trim();
+  const units = Math.max(1, Math.ceil(Number(amount) || 0));
+  const maximum = Math.max(0, Math.floor(Number(limit) || 0));
+  if (!quotaKey || units > maximum) return { allowed: false, used: null };
+
+  const result = await db.prepare(
+    `INSERT INTO bot_state (chat_id, key, value) VALUES (0, ?, ?)
+     ON CONFLICT(chat_id, key) DO UPDATE
+       SET value = CAST(CAST(bot_state.value AS INTEGER) + ? AS INTEGER)
+       WHERE CAST(bot_state.value AS INTEGER) + ? <= ?
+     RETURNING CAST(value AS INTEGER) AS used`
+  ).bind(quotaKey, String(units), units, units, maximum).first();
+
+  return result
+    ? { allowed: true, used: Number(result.used) }
+    : { allowed: false, used: null };
+}
+
+// The eligibility subquery reads the pre-write counters for every bucket.
+// A single SQLite statement can reserve all limits together or none of them.
+export async function reserveAiBuckets(DB, buckets) {
+  if (!buckets.length || buckets.some(b=>!Number.isSafeInteger(b.amount) || b.amount<=0 ||
+      !Number.isSafeInteger(b.limit) || b.limit<=0) || new Set(buckets.map(b=>b.key)).size!==buckets.length) {
+    throw new Error('Invalid quota limits');
+  }
+  const input = JSON.stringify(buckets);
+  const cte = `WITH needed(k,amount,cap,label) AS (
+    SELECT json_extract(value,'$.key'),json_extract(value,'$.amount'),json_extract(value,'$.limit'),json_extract(value,'$.suffix')
+    FROM json_each(?)
+  ), denied AS (
+    SELECT label FROM needed n LEFT JOIN bot_state b ON b.chat_id=0 AND b.key=n.k
+    WHERE CAST(COALESCE(b.value,'0') AS INTEGER)+n.amount>n.cap
+  ) `;
+  const rows = await DB.prepare(cte+`INSERT INTO bot_state(chat_id,key,value)
+    SELECT 0,k,CAST(amount AS TEXT) FROM needed WHERE NOT EXISTS(SELECT 1 FROM denied)
+    ON CONFLICT(chat_id,key) DO UPDATE SET value=CAST(bot_state.value AS INTEGER)+CAST(excluded.value AS INTEGER)
+    RETURNING key`).bind(input).all();
+  if (rows.results.length===buckets.length) return null;
+  const blocked = await DB.prepare(cte+'SELECT label FROM denied LIMIT 1').bind(input).first();
+  return blocked?.label || 'quota';
+}
+
+/** Remove yesterday's and older temporary AI quota buckets after the UTC day rolls over. */
+export async function pruneAiQuotaState(db, currentUtcDate = new Date().toISOString().slice(0, 10)) {
+  const date = String(currentUtcDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid AI quota cleanup date');
+  return db.prepare(
+    "DELETE FROM bot_state WHERE chat_id = 0 AND key GLOB 'ai_quota:*' AND instr(key, ?) = 0"
+  ).bind(date).run();
+}
+
 /** Atomically claim a one-time state key. Returns false when another invocation already claimed it. */
 export async function claimState(db, chatId, key, value = 'claimed', staleAfterSeconds = 0) {
   const id = Number(chatId), stateKey = String(key), stateValue = String(value);
@@ -491,7 +554,7 @@ export async function logEvent(db, type, chatId, userId) {
     .bind(Math.floor(Date.now() / 1000), type, chatId ?? null, userId ?? null).run();
 }
 
-/** Durable product analytics. Unlike the short-lived operational events table, this is never auto-pruned. */
+/** Durable product analytics. Purged after two years by daily cleanup. */
 export async function logAnalyticsEvent(db, eventName, details = {}) {
   const r = await db.prepare(
     'INSERT INTO analytics_events (event_name, user_id, chat_id, properties, created_at) VALUES (?, ?, ?, ?, ?)'
@@ -641,7 +704,7 @@ export async function countRecentSupport(db, userId, since) {
 export async function countUsers(db, excludeIds = []) {
   const ids = [...new Set((excludeIds || []).map(Number).filter(Number.isSafeInteger))];
   const where = ids.length ? ` WHERE user_id NOT IN (${ids.map(() => '?').join(',')})` : '';
-  const r = await db.prepare(`SELECT COUNT(*) c FROM users${where}`).bind(...ids).first();
+  const r = await db.prepare(`SELECT COUNT(*) c FROM users WHERE NOT EXISTS (SELECT 1 FROM bot_access_bans b WHERE b.user_id=users.user_id AND b.is_active=1)${where.replace(' WHERE ', ' AND ')}`).bind(...ids).first();
   return r?.c || 0;
 }
 
@@ -660,7 +723,7 @@ export async function getUsersAfter(db, afterId, limit, excludeIds = []) {
   const ids = [...new Set((excludeIds || []).map(Number).filter(Number.isSafeInteger))];
   const exclusion = ids.length ? ` AND user_id NOT IN (${ids.map(() => '?').join(',')})` : '';
   const r = await db.prepare(
-    `SELECT user_id FROM users WHERE user_id > ?${exclusion} ORDER BY user_id LIMIT ?`
+    `SELECT user_id FROM users WHERE user_id > ? AND NOT EXISTS (SELECT 1 FROM bot_access_bans b WHERE b.user_id=users.user_id AND b.is_active=1)${exclusion} ORDER BY user_id LIMIT ?`
   ).bind(afterId, ...ids, limit).all();
   return r.results || [];
 }
@@ -669,7 +732,7 @@ export async function getUsersAfterWithLang(db, afterId, limit, excludeIds = [])
   const ids = [...new Set((excludeIds || []).map(Number).filter(Number.isSafeInteger))];
   const exclusion = ids.length ? ` AND user_id NOT IN (${ids.map(() => '?').join(',')})` : '';
   const r = await db.prepare(
-    `SELECT user_id, lang FROM users WHERE user_id > ?${exclusion} ORDER BY user_id LIMIT ?`
+    `SELECT user_id, lang FROM users WHERE user_id > ? AND NOT EXISTS (SELECT 1 FROM bot_access_bans b WHERE b.user_id=users.user_id AND b.is_active=1)${exclusion} ORDER BY user_id LIMIT ?`
   ).bind(afterId, ...ids, limit).all();
   return r.results || [];
 }
@@ -693,14 +756,26 @@ export async function createGroupBroadcast(db, text, chatIds, adminId, total) {
   return r.meta.last_row_id;
 }
 
+// A stale preview or a double tap cannot enqueue a second copy.
+export async function queueGroupDraft(db, admin, raw, draft, ids) {
+  const key = 'group_bcast_draft_' + admin;
+  const [created] = await db.batch([
+    db.prepare(`INSERT INTO group_broadcasts(text,chat_ids,admin_id,created_at,status,total)
+      SELECT ?,?,?,?,'running',? FROM bot_state WHERE chat_id=0 AND key=? AND value=?`)
+      .bind(draft.text,JSON.stringify(ids),admin,Math.floor(Date.now()/1000),ids.length,key,raw),
+    db.prepare('DELETE FROM bot_state WHERE chat_id=0 AND key=? AND value=?').bind(key,raw),
+  ]);
+  return created.meta.changes ? created.meta.last_row_id : null;
+}
+
 export async function getRunningGroupBroadcast(db) {
   return db.prepare("SELECT * FROM group_broadcasts WHERE status = 'running' ORDER BY id LIMIT 1").first();
 }
 
-export async function updateGroupBroadcast(db, id, lastIndex, sentInc, failedInc, status) {
+export async function updateGroupBroadcast(db, id, lastIndex, sentInc, failedInc, status, retryAt=0) {
   await db.prepare(
-    'UPDATE group_broadcasts SET last_index = ?, sent = sent + ?, failed = failed + ?, status = ? WHERE id = ?'
-  ).bind(lastIndex, sentInc, failedInc, status, id).run();
+    'UPDATE group_broadcasts SET last_index = ?, sent = sent + ?, failed = failed + ?, status = ?, retry_at = ? WHERE id = ?'
+  ).bind(lastIndex, sentInc, failedInc, status, retryAt, id).run();
 }
 
 export async function getGroupBroadcast(db, id) {
@@ -827,7 +902,7 @@ export async function getUserGroup(db, userId) {
     `SELECT lg.*, g.title FROM members m
      JOIN level_groups lg ON lg.chat_id = m.chat_id
      LEFT JOIN groups g ON g.chat_id = m.chat_id
-     WHERE m.user_id = ? ORDER BY lg.created_at LIMIT 1`
+     WHERE m.user_id = ? ORDER BY (lg.level = 'EXCL'), lg.created_at, lg.chat_id LIMIT 1`
   ).bind(userId).first();
 }
 
@@ -907,7 +982,8 @@ export async function getPendingDictionary(db, limit, offset) {
 }
 
 export async function updateDictionaryStatus(db, id, status) {
-  await db.prepare('UPDATE dictionary_suggestions SET status = ? WHERE id = ?').bind(status, id).run();
+  const r = await db.prepare("UPDATE dictionary_suggestions SET status = ? WHERE id = ? AND status='pending'").bind(status, id).run();
+  return !!r.meta.changes;
 }
 
 export async function updateDictionarySuggestion(db, id, translation) {
@@ -968,13 +1044,14 @@ export async function getRandomApprovedWord(db) {
 }
 
 export async function answerQuiz(db, id, userId, selected, correct, ts) {
-  const result = await db.prepare(
-    `INSERT INTO quiz_answers (question_id, user_id, selected, correct, created_at)
-     VALUES (?, ?, ?, ?, ?) ON CONFLICT(question_id) DO NOTHING`
-  ).bind(id, userId, selected, correct ? 1 : 0, ts).run();
-  if (result.meta.changes) {
-    await db.prepare("UPDATE quiz_questions SET status = 'answered' WHERE id = ? AND user_id = ?").bind(id, userId).run();
-  }
+  const [result] = await db.batch([
+    db.prepare(`INSERT INTO quiz_answers (question_id,user_id,selected,correct,created_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(question_id) DO NOTHING`).bind(id,userId,selected,correct?1:0,ts),
+    db.prepare("UPDATE quiz_questions SET status='answered' WHERE id=? AND user_id=?").bind(id,userId),
+    db.prepare(`INSERT OR IGNORE INTO points_ledger(event_key,user_id,amount,reason,earned_day)
+      SELECT ?,?,1,'vocabulary',? FROM quiz_answers WHERE question_id=? AND user_id=? AND correct=1`)
+      .bind('vocab:'+id,userId,todayTehran(),id,userId),
+  ]);
   return result.meta.changes > 0;
 }
 
@@ -996,7 +1073,7 @@ export async function getQuizStats(db, userId) {
 }
 
 export async function getTheme(db, chatId, date) {
-  return db.prepare('SELECT * FROM themes WHERE chat_id = ? AND date = ?').bind(chatId, date).first();
+  return db.prepare('SELECT * FROM themes WHERE chat_id = ? AND date = ? AND NOT EXISTS (SELECT 1 FROM bot_state WHERE chat_id=themes.chat_id AND key=\'themes_disabled\' AND value=\'1\')').bind(chatId, date).first();
 }
 
 export async function saveTheme(db, chatId, date, theme, prompt, ts) {
@@ -1308,20 +1385,24 @@ export async function addReportComprehensionAnswer(db, quizId, userId, questionI
 }
 
 export async function addReportComprehensionTextAnswer(db, quizId, userId, questionIndex, answerText, isCorrect, ts) {
-  const inserted = await db.prepare(
-    `INSERT OR IGNORE INTO report_comprehension_answers
-     (quiz_id, user_id, question_index, selected_index, answer_text, is_correct, created_at)
-     VALUES (?, ?, ?, -1, ?, ?, ?)`
-  ).bind(Number(quizId), Number(userId), Number(questionIndex),
-    String(answerText || '').slice(0, 1000), isCorrect ? 1 : 0, Number(ts)).run();
+  const [inserted] = await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO report_comprehension_answers
+      (quiz_id,user_id,question_index,selected_index,answer_text,is_correct,created_at)
+      SELECT ?,?,?,-1,?,?,? WHERE EXISTS (
+        SELECT 1 FROM report_comprehension_quizzes WHERE id=? AND status='open' AND closes_at>?)`)
+      .bind(quizId,userId,questionIndex,String(answerText || '').slice(0,1000),isCorrect?1:0,ts,quizId,ts),
+    db.prepare(`INSERT OR IGNORE INTO points_ledger(event_key,user_id,amount,reason,earned_day)
+      SELECT ?,a.user_id,1,'reading',q.report_date FROM report_comprehension_answers a
+      JOIN report_comprehension_quizzes q ON q.id=a.quiz_id
+      WHERE a.quiz_id=? AND a.user_id=? AND a.question_index=? AND a.is_correct=1 AND q.author_user_id<>a.user_id`)
+      .bind(`reading:${quizId}:${userId}:${questionIndex}`,quizId,userId,questionIndex),
+    db.prepare(`UPDATE report_comprehension_sessions SET completed_at=COALESCE(completed_at,?)
+      WHERE quiz_id=? AND user_id=? AND 3=(SELECT COUNT(*) FROM report_comprehension_answers WHERE quiz_id=? AND user_id=?)`)
+      .bind(ts,quizId,userId,quizId,userId),
+  ]);
   const progress = await getReportComprehensionProgress(db, quizId, userId);
   const correct = progress.reduce((n, answer) => n + (Number(answer.is_correct) ? 1 : 0), 0);
   const completed = progress.length >= 3;
-  if (completed) {
-    await db.prepare(
-      'UPDATE report_comprehension_sessions SET completed_at = COALESCE(completed_at, ?) WHERE quiz_id = ? AND user_id = ?'
-    ).bind(Number(ts), Number(quizId), Number(userId)).run();
-  }
   return { inserted: Number(inserted?.meta?.changes || 0) > 0, answered: progress.length, correct, completed, progress };
 }
 
@@ -1362,7 +1443,16 @@ export async function closeReportComprehensionQuiz(db, quizId) {
 export async function purgeExpiredPersonalRecords(db, cutoffSeconds, cutoffDate) {
   const cutoff = Number(cutoffSeconds);
   const cutoffMs = cutoff * 1000;
+  cutoffDate ??= new Date(cutoffMs).toISOString().slice(0,10);
   await db.batch([
+    db.prepare("DELETE FROM feedback WHERE created_at < ? OR (status='draft' AND updated_at < ?)").bind(cutoff,Math.floor(Date.now()/1000)-86400),
+    // Keep only current account totals for historical points. Remove dated
+    // events and report/quiz identifiers outside the activity retention window.
+    db.prepare(`INSERT INTO points_ledger(event_key,user_id,amount,reason,earned_day)
+      SELECT 'balance:'||user_id||':'||(amount>0),user_id,SUM(amount),'opening','0000-01-01'
+      FROM points_ledger WHERE earned_day<? AND reason<>'opening' GROUP BY user_id,amount>0
+      ON CONFLICT(event_key) DO UPDATE SET amount=points_ledger.amount+excluded.amount`).bind(cutoffDate),
+    db.prepare("DELETE FROM points_ledger WHERE earned_day<? AND reason<>'opening'").bind(cutoffDate),
     db.prepare('DELETE FROM ai_support_logs WHERE created_at < ?').bind(cutoff),
     db.prepare('DELETE FROM dictionary_suggestions WHERE created_at < ?').bind(cutoff),
     db.prepare('DELETE FROM support_messages WHERE created_at < ?').bind(cutoff),
@@ -1383,6 +1473,7 @@ export async function purgeExpiredPersonalRecords(db, cutoffSeconds, cutoffDate)
       AND NOT EXISTS (SELECT 1 FROM members WHERE members.user_id = users.user_id)
       AND NOT EXISTS (SELECT 1 FROM queue WHERE queue.user_id = users.user_id)
       AND NOT EXISTS (SELECT 1 FROM invites WHERE invites.user_id = users.user_id AND invites.status = 'active')`).bind(cutoff),
+    db.prepare("DELETE FROM points_ledger WHERE reason='opening' AND NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id=points_ledger.user_id)"),
   ]);
   // AI chat context is timestamped JSON in bot_state; trim messages at the same two-year ceiling.
   const histories = await db.prepare("SELECT key, value FROM bot_state WHERE chat_id = 0 AND key GLOB 'groq_chat_[0-9]*'").all();
@@ -1399,53 +1490,17 @@ export async function purgeExpiredPersonalRecords(db, cutoffSeconds, cutoffDate)
 
 // ==================== Translation Tracking (v2.1) ====================
 
-export async function getTranslationRecord(db, chatId, messageId, lang) {
+export async function getTranslationRecord(db, chatId, messageId, lang, hash = null) {
   const key = `translation_${chatId}_${messageId}_${lang}`;
   const existing = await getState(db, 0, key);
   const record = existing ? JSON.parse(existing) : null;
-  return record && Date.now() - record.created_at < 86400000 ? record : null;
+  return record && (!hash || record.hash === hash) && Date.now() - record.created_at < 86400000 ? record : null;
 }
 
-export async function setTranslationRecord(db, chatId, messageId, lang, translation) {
+export async function setTranslationRecord(db, chatId, messageId, lang, translation, hash = null) {
   const key = `translation_${chatId}_${messageId}_${lang}`;
-  const record = { translation, created_at: Date.now() };
+  const record = { translation, hash, created_at: Date.now() };
   await setState(db, 0, key, JSON.stringify(record));
-}
-
-export async function getUserTranslationCount(db, userId, since) {
-  const key = `translation_count_${userId}`;
-  const existing = await getState(db, 0, key);
-  if (!existing) return 0;
-  const data = JSON.parse(existing);
-  // Filter by time window
-  return data.filter(t => t >= since).length;
-}
-
-export async function incrementTranslationCount(db, userId) {
-  const key = `translation_count_${userId}`;
-  const existing = await getState(db, 0, key);
-  const data = existing ? JSON.parse(existing) : [];
-  data.push(Date.now());
-  // Keep last 1000
-  if (data.length > 1000) data.splice(0, data.length - 1000);
-  await setState(db, 0, key, JSON.stringify(data));
-}
-
-export async function getGroupTranslationCount(db, chatId, since) {
-  const key = `translation_count_group_${chatId}`;
-  const existing = await getState(db, 0, key);
-  if (!existing) return 0;
-  const data = JSON.parse(existing);
-  return data.filter(t => t >= since).length;
-}
-
-export async function incrementGroupTranslationCount(db, chatId) {
-  const key = `translation_count_group_${chatId}`;
-  const existing = await getState(db, 0, key);
-  const data = existing ? JSON.parse(existing) : [];
-  data.push(Date.now());
-  if (data.length > 1000) data.splice(0, data.length - 1000);
-  await setState(db, 0, key, JSON.stringify(data));
 }
 
 /**
@@ -1499,4 +1554,9 @@ export async function reserveTranslationUsage(db, userId, chatId, windows = {}) 
 export async function deleteOldTranslationUsageEvents(db, before) {
   await db.prepare('DELETE FROM translation_usage_events WHERE created_at < ?')
     .bind(Number(before)).run();
+}
+
+
+export async function groupLocked(DB,chatId) {
+  return !!(await DB.prepare('SELECT locked FROM group_locks WHERE chat_id=?').bind(chatId).first())?.locked;
 }

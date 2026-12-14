@@ -61,19 +61,27 @@ async function createInviteFor(bot, env, g, userId) {
   if (await db.isGroupMemberBanned(env.DB, g.chat_id, userId)) {
     throw new Error(`User ${userId} is manually banned from group ${g.chat_id}.`);
   }
+  if (await db.groupLocked(env.DB,g.chat_id)) throw new Error('Admissions paused');
   const expire = nowSec() + LINK_TTL;
   const res = await bot.api.createChatInviteLink(g.chat_id, {
     name: `u${userId}`,
     expire_date: expire,
     member_limit: 1,
   });
-  await db.addInvite(env.DB, res.invite_link, userId, g.chat_id, g.level, expire);
-  await db.logEvent(env.DB, 'invite', g.chat_id, userId);
+  try {
+    await db.addInvite(env.DB, res.invite_link, userId, g.chat_id, g.level, expire);
+  } catch (e) {
+    await bot.api.revokeChatInviteLink(g.chat_id, res.invite_link).catch(() => {});
+    throw e;
+  }
+  await db.logEvent(env.DB, 'invite', g.chat_id, userId).catch(() => {});
   return res.invite_link;
 }
 
 export async function sendInvite(bot, env, userId, level, link) {
   const invite = await db.getInvite(env.DB, link);
+  if (invite && (invite.status !== 'active' || invite.expires_at <= nowSec() ||
+      invite.user_id !== userId || await db.groupLocked(env.DB,invite.chat_id))) throw new Error('Invite no longer available');
   if (invite && await db.isGroupMemberBanned(env.DB, invite.chat_id, userId)) {
     try { await bot.api.revokeChatInviteLink(invite.chat_id, link); } catch {}
     await db.setInviteStatus(env.DB, link, 'revoked');
@@ -81,10 +89,10 @@ export async function sendInvite(bot, env, userId, level, link) {
   }
   const lang = await db.getLang(env.DB, userId);
   const previousId = Number(await db.getState(env.DB, userId, 'group_invite_message_id') || 0);
-  if (previousId) await bot.api.deleteMessage(userId, previousId).catch(() => {});
   const kb = new InlineKeyboard().url(t(lang, 'b_join', { level: levelLabel(level) }), link);
   const sent = await bot.api.sendMessage(userId, t(lang, 'invite', { level: levelLabel(level) }), { reply_markup: kb });
   if (sent?.message_id) await db.setState(env.DB, userId, 'group_invite_message_id', String(sent.message_id));
+  if (previousId && previousId !== sent?.message_id) await bot.api.deleteMessage(userId, previousId).catch(() => {});
   return sent;
 }
 
@@ -93,19 +101,20 @@ async function revokeInvite(bot, inv, status) {
   return status;
 }
 
-/**
- * Tiny cross-request lock (stored in the database, expires after 30 s) so two requests
- * can't hand out the same seat at the same time. Returns false if somebody else holds it.
- */
-export async function withLock(env, name, fn) {
+// Expiring D1 lease with an owner token. A delayed worker cannot release its successor's lease.
+export async function withLock(env, name, fn, ttl = 180) {
   const now = nowSec();
+  const key = `lock_${name}`;
+  const token = `${now + ttl}:${crypto.randomUUID()}`;
   const r = await env.DB.prepare(
     `INSERT INTO bot_state (chat_id, key, value) VALUES (0, ?, ?)
-     ON CONFLICT(chat_id, key) DO UPDATE SET value = excluded.value
-     WHERE CAST(bot_state.value AS INTEGER) < ?`
-  ).bind(`lock_${name}`, String(now), now - 30).run();
+     ON CONFLICT(chat_id,key) DO UPDATE SET value=excluded.value
+     WHERE CAST(bot_state.value AS INTEGER) <= ?`
+  ).bind(key, token, now).run();
   if (!r.meta.changes) return false;
-  try { await fn(); } finally { await db.delState(env.DB, 0, `lock_${name}`).catch(() => {}); }
+  try { await fn(); } finally {
+    await env.DB.prepare('DELETE FROM bot_state WHERE chat_id=0 AND key=? AND value=?').bind(key,token).run().catch(() => {});
+  }
   return true;
 }
 
@@ -118,6 +127,7 @@ export async function fillSeats(bot, env, level) {
 async function fillSeatsLocked(bot, env, level) {
   const groups = await db.getLevelGroups(env.DB, level);
   for (const g of groups) {
+    if (await db.groupLocked(env.DB,g.chat_id)) continue;
     if (typeof bot.api.getChat === 'function') {
       try {
         const target = await bot.api.getChat(g.chat_id);
@@ -155,12 +165,16 @@ async function fillSeatsLocked(bot, env, level) {
         await db.removeFromQueue(env.DB, next.user_id);
         free--;
       } catch (e) {
-        // user blocked the bot / never started it: drop them, free the link
-        console.error('sendInvite failed', e);
-        await revokeInvite(bot, { chat_id: g.chat_id, link });
+        // Preserve the queue and current membership on a transient API failure.
         await db.setInviteStatus(env.DB, link, 'revoked');
-        await db.removeFromQueue(env.DB, next.user_id);
-        await db.updateUser(env.DB, next.user_id, { level: null });
+        await revokeInvite(bot, { chat_id: g.chat_id, link });
+        if (e.error_code === 403) {
+          await db.removeFromQueue(env.DB, next.user_id);
+          await clearUnjoinedLevel(env.DB, next.user_id, level);
+        } else {
+          console.error('Invite delivery will retry', e.description || e.message);
+          break;
+        }
       }
     }
   }
@@ -177,23 +191,33 @@ export async function cooldownDays(env, userId) {
  * User asks for a seat in `level`.
  * -> {status:'member'|'invited'|'queued', pos?, level?, already?}
  */
+export async function canRequestLevel(env, userId, level) {
+  const candidateGroups = await db.getLevelGroups(env.DB, level);
+  if (!candidateGroups.length) return { allowed: false, reason: 'unavailable' };
+  const banned = await Promise.all(candidateGroups.map((g) =>
+    db.isGroupMemberBanned(env.DB, g.chat_id, userId)
+  ));
+  if (banned.every(Boolean)) return { allowed: false, reason: 'banned' };
+  return { allowed: true, reason: null };
+}
+
 export async function requestSeat(bot, env, userId, level) {
+  if (await db.isBotAccessBanned(env.DB, userId)) return { status: 'banned', level };
   const cd = await cooldownDays(env, userId);
   if (cd) return { status: 'cooldown', days: cd };
   const mem = await db.getUserGroups(env.DB, userId);
   if (mem.some((g) => g.level === level)) return { status: 'member', level };
 
-  const candidateGroups = await db.getLevelGroups(env.DB, level);
-  if (candidateGroups.length) {
-    const bannedEverywhere = await Promise.all(candidateGroups.map(g => db.isGroupMemberBanned(env.DB, g.chat_id, userId)));
-    if (bannedEverywhere.every(Boolean)) return { status: 'banned', level };
-  }
+  const eligibility = await canRequestLevel(env, userId, level);
+  if (!eligibility.allowed) return { status: eligibility.reason, level };
 
   const q = await db.getQueueRow(env.DB, userId);
+  if (q && q.level !== level) return { status: 'pending', level: q.level };
   if (q) return { status: 'queued', level: q.level, pos: await db.queuePosition(env.DB, userId), already: true };
 
   const invs = await db.getActiveInvitesForUser(env.DB, userId);
   for (const invite of invs) {
+    if (invite.level !== level) return { status: 'pending', level: invite.level };
     if (await db.isGroupMemberBanned(env.DB, invite.chat_id, userId)) {
       await revokeInvite(bot, invite);
       await db.setInviteStatus(env.DB, invite.link, 'revoked');
@@ -203,11 +227,17 @@ export async function requestSeat(bot, env, userId, level) {
     }
   }
 
-  await db.enqueue(env.DB, userId, level, nowSec());
+  // Current members retain their old level until the new invitation is consumed.
+  await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO queue(user_id,level,joined_at) VALUES (?,?,?)').bind(userId,level,nowSec()),
+    env.DB.prepare(`UPDATE users SET level=? WHERE user_id=? AND level IS NULL
+      AND EXISTS(SELECT 1 FROM queue WHERE user_id=? AND level=?)`).bind(level,userId,userId,level),
+  ]);
   await fillSeats(bot, env, level);
 
   if ((await db.getActiveInvitesForUser(env.DB, userId)).length) return { status: 'invited', level };
-  return { status: 'queued', level, pos: await db.queuePosition(env.DB, userId) };
+  const pos = await db.queuePosition(env.DB, userId);
+  return pos ? { status: 'queued', level, pos } : { status: 'unavailable', level };
 }
 
 /** Remove user from queue, revoke links, kick from level groups. */
@@ -226,16 +256,23 @@ export async function cancelUserSeat(bot, env, userId) {
   }
 }
 
+async function clearUnjoinedLevel(DB, id, level) {
+  await DB.prepare(`UPDATE users SET level=NULL WHERE user_id=? AND level=?
+    AND NOT EXISTS(SELECT 1 FROM members m JOIN level_groups g ON m.chat_id=g.chat_id WHERE m.user_id=? AND g.level!='EXCL')`)
+    .bind(id,level,id).run();
+}
+
 /** Cron: expire old links, tell users, hand seats to the next in queue. */
 export async function expireInvites(bot, env) {
   const rows = await db.getExpiredActiveInvites(env.DB, nowSec());
   const levels = new Set();
   for (const inv of rows) {
-    await db.setInviteStatus(env.DB, inv.link, 'expired');
+    const expired = await env.DB.prepare("UPDATE invites SET status='expired' WHERE link=? AND status='active'").bind(inv.link).run();
+    if (!expired.meta.changes) continue;
     await revokeInvite(bot, inv);
     await db.logEvent(env.DB, 'expire', inv.chat_id, inv.user_id);
     const inside = (await db.getUserGroups(env.DB, inv.user_id)).some((g) => g.level === inv.level);
-    if (!inside) await db.updateUser(env.DB, inv.user_id, { level: null });
+    if (!inside) await clearUnjoinedLevel(env.DB, inv.user_id, inv.level);
     const inviteMessageId = Number(await db.getState(env.DB, inv.user_id, 'group_invite_message_id') || 0);
     if (inviteMessageId) await bot.api.deleteMessage(inv.user_id, inviteMessageId).catch(() => {});
     await db.delState(env.DB, inv.user_id, 'group_invite_message_id');
@@ -326,8 +363,8 @@ export async function buildSummary(bot, env) {
     `links sent ${ev.invite || 0} · links expired ${ev.expire || 0}`,
     `reports today: ${await db.countReportsOnDate(env.DB, logic.todayTehran())}`,
     `📥 open support messages: ${await db.countOpenSupport(env.DB)}`);
-  if (!env.WEBHOOK_SECRET) {
-    lines.push('', '⚠️ WEBHOOK_SECRET is not set: anyone who knows the Worker URL could send fake updates. See README → Security.');
+  if (typeof env.WEBHOOK_SECRET !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(env.WEBHOOK_SECRET)) {
+    lines.push('', '🚫 WEBHOOK_SECRET is missing or invalid: POST webhook updates are rejected until a valid Telegram secret token is configured. See README → Security.');
   }
   return lines.join('\n');
 }
@@ -406,7 +443,8 @@ export async function releaseWaiting(bot, env, userId) {
     await revokeInvite(bot, inv);
     await db.setInviteStatus(env.DB, inv.link, 'revoked');
   }
-  await db.updateUser(env.DB, userId, { level: null });
+  const level = q?.level || invs[0]?.level;
+  if (level) await clearUnjoinedLevel(env.DB, userId, level);
   const levels = new Set([q?.level, ...invs.map((i) => i.level)].filter(Boolean));
   for (const l of levels) await fillSeats(bot, env, l);
 }
@@ -415,7 +453,7 @@ export async function releaseWaiting(bot, env, userId) {
  * Delivers a running broadcast in small batches (cron, every minute) so it
  * stays inside Cloudflare's per-invocation request limit.
  */
-const BROADCAST_BATCH = 35;
+const BROADCAST_BATCH = 18;
 export async function broadcastTick(bot, env) {
   const job = await db.getRunningBroadcast(env.DB);
   if (!job) return;
@@ -457,44 +495,45 @@ export async function broadcastTick(bot, env) {
  * are intentionally used: the Persian/Arabic user-message filter never applies
  * to these admin-authored outbound messages.
  */
-const GROUP_BROADCAST_BATCH = 35;
-export async function groupBroadcastTick(bot, env) {
-  const job = await db.getRunningGroupBroadcast(env.DB);
-  if (!job) return;
-  let chatIds;
-  try { chatIds = JSON.parse(job.chat_ids); } catch { chatIds = []; }
-  const start = Number(job.last_index || 0);
-  const batch = chatIds.slice(start, start + GROUP_BROADCAST_BATCH);
-  let sent = 0, failed = 0, nextIndex = start, rateLimited = false;
-
-  // As with private broadcasts, a sequential cursor ensures that a 429 never
-  // causes already-delivered later groups to be retried on the next tick.
-  for (let i = 0; i < batch.length; i++) {
-    const chatId = batch[i];
+const GROUP_BROADCAST_BATCH = 18;
+export async function groupBroadcastTick(bot, env, job=null, limit=GROUP_BROADCAST_BATCH) {
+  job ??= await db.getRunningGroupBroadcast(env.DB);
+  if (!job || job.retry_at > nowSec()) return;
+  const chats = JSON.parse(job.chat_ids);
+  let next = job.last_index || 0;
+  const end = Math.min(chats.length, next + limit);
+  // Checkpoint each group so a slow request can't lose the entire batch.
+  const deadline = Date.now() + 14000;
+  while (next < end && Date.now() < deadline) {
+    let failed = 0;
     try {
-      await bot.api.sendMessage(Number(chatId), job.text, { disable_web_page_preview: true });
-      sent++;
-      nextIndex = start + i + 1;
+      await bot.api.sendMessage(Number(chats[next]),job.text,{disable_web_page_preview:true},AbortSignal.timeout(7000));
     } catch (e) {
-      if (e?.error_code === 429) {
-        rateLimited = true;
-        break; // Retry this group on the next cron tick.
+      const code=Number(e?.error_code || 0);
+      if (code===429 || code>=500 || !code) {
+        const retry = Math.max(1,Number(e?.parameters?.retry_after)||60);
+        await db.updateGroupBroadcast(env.DB,job.id,next,0,0,'running',nowSec()+retry);
+        return;
       }
-      failed++;
-      nextIndex = start + i + 1;
+      failed=1;
     }
+    next++;
+    await db.updateGroupBroadcast(env.DB,job.id,next,1-failed,failed,next===chats.length?'done':'running');
   }
-
-  const done = !rateLimited && nextIndex >= chatIds.length;
-  await db.updateGroupBroadcast(env.DB, job.id, nextIndex, sent, failed, done ? 'done' : 'running');
-  if (done && job.admin_id) {
-    const fin = await db.getGroupBroadcast(env.DB, job.id);
+  if (!chats.length) await db.updateGroupBroadcast(env.DB,job.id,0,0,0,'done');
+  if (next===chats.length && job.admin_id) {
+    const fin=await db.getGroupBroadcast(env.DB,job.id);
     try {
-      const sentMessage = await bot.api.sendMessage(job.admin_id,
-        `✅ Group broadcast #${job.id} finished.\nDelivered: ${fin.sent} · Failed: ${fin.failed} · Groups: ${fin.total}`);
-      await db.scheduleMessageDeletion(env.DB, job.admin_id, sentMessage.message_id, nowSec() + 30, 'timer');
-    } catch { /* ignore */ }
+      const sent=await bot.api.sendMessage(job.admin_id,
+        `✅ Group broadcast #${job.id} · ${fin.sent} delivered · ${fin.failed} failed`);
+      await db.scheduleMessageDeletion(env.DB, job.admin_id,sent.message_id,nowSec()+30,'timer');
+    } catch { /* A missing receipt must never restart delivery. */ }
   }
+}
+
+// Start a bounded batch in the confirmed webhook. Cron continues the same FIFO queue.
+export async function startGroupDelivery(bot,env) {
+  return withLock(env,'delivery',()=>groupBroadcastTick(bot,env,null,6),45);
 }
 
 /**
@@ -503,8 +542,24 @@ export async function groupBroadcastTick(bot, env) {
  * automatically. The per-admin state key makes reminders idempotent across cron ticks.
  */
 async function ensureDeploymentNotice(bot, env) {
-  const versionId = String(env.CF_VERSION_METADATA?.id || '').trim();
-  if (!versionId) return;
+  const workerVersion = String(env.CF_VERSION_METADATA?.id || '').trim();
+  if (!workerVersion) return;
+  // A settings-only redeploy must not announce the same application release twice.
+  const key = 'release_once_' + APP_VERSION;
+  let prior = await db.getState(env.DB,0,key);
+  // The earlier Windows packages used patch labels for this same release.
+  // Import the existing notice once, including a delivery still in progress.
+  if (!prior && APP_VERSION === '3.1') {
+    for (const patch of [0, 1]) {
+      const previous = await db.getState(env.DB,0,key+'.'+patch);
+      if (previous) prior = previous;
+      if (prior?.startsWith('done:')) break;
+    }
+    if (prior) await db.setState(env.DB,0,key,prior);
+  }
+  if (prior?.startsWith('done:')) return;
+  const versionId = prior || workerVersion;
+  if (!prior) await db.setState(env.DB,0,key,versionId);
 
   const existing = await db.getDeploymentNotice(env.DB, versionId);
   if (!existing) {
@@ -529,25 +584,36 @@ async function ensureDeploymentNotice(bot, env) {
     updated_at: nowSec() * 1000,
   });
 
+  if (draft.status==='posted' || draft.channel_message_id) {
+    await db.setState(env.DB,0,key,'done:'+versionId);
+    return;
+  }
+  if (draft.status!=='draft') return;
+  let retry=false;
   const keyboard = new InlineKeyboard().text('📝 Review release draft', `a:annopen:${draft.id}`);
   for (const adminId of adminIds(env)) {
     const reminderKey = `release_admin_notice_${versionId}_${adminId}`;
     const claimed = await db.claimState(env.DB, 0, reminderKey, `sending:${nowSec()}`, 180);
-    if (!claimed) continue;
+    if (!claimed) {
+      if ((await db.getState(env.DB,0,reminderKey))?.startsWith('sending:')) retry=true;
+      continue;
+    }
     try {
       const sent = await bot.api.sendMessage(adminId,
-        `🚀 <b>Strenger Lehrer ${versionLabel} deployed</b>\n\nA new release-notes draft is ready. Please review the latest draft and press <b>Post</b> when it is approved.\n\n<i>It has not been published automatically.</i>`,
+        `🚀 <b>Strenger Lehrer ${versionLabel} deployed</b>`,
         { parse_mode: 'HTML', reply_markup: keyboard });
       await db.setState(env.DB, 0, reminderKey, String(sent?.message_id || 'sent'));
     } catch (e) {
+      retry=true;
       await db.delState(env.DB, 0, reminderKey).catch(() => {});
       console.error('release draft admin reminder failed', adminId, e?.description || e?.message || e);
     }
   }
+  if (!retry) await db.setState(env.DB,0,key,'done:'+versionId);
 }
 
 async function deploymentNoticeBatch(bot, env, job) {
-  const users = await db.getUsersAfterWithLang(env.DB, job.last_user_id, BROADCAST_BATCH, adminIds(env));
+  const users = await db.getUsersAfterWithLang(env.DB, job.last_user_id, 5, adminIds(env));
   let sent = 0, failed = 0, last = job.last_user_id, rateLimited = false;
   for (let i = 0; i < users.length && !rateLimited; i += 10) {
     const chunk = users.slice(i, i + 10);
@@ -577,25 +643,22 @@ async function deploymentNoticeBatch(bot, env, job) {
       last = chunk[k].user_id;
     }
   }
-  const done = !rateLimited && users.length < BROADCAST_BATCH;
+  const done = !rateLimited && users.length < 5;
   await db.updateDeploymentNotice(env.DB, job.version_id, last, sent, failed, done ? 'done' : 'running');
 }
 
-/**
- * One delivery queue per minute keeps the Worker below Telegram/Cloudflare
- * per-invocation request limits. Deployment notices have priority, then
- * private-user broadcasts, then group broadcasts.
- */
+// One cron batch at a time. Reserve alternate minutes for waiting private work.
 export async function deliveryTick(bot, env) {
-  await ensureDeploymentNotice(bot, env);
-  const update = await db.getRunningDeploymentNotice(env.DB);
-  if (update) return deploymentNoticeBatch(bot, env, update);
-
-  const privateJob = await db.getRunningBroadcast(env.DB);
-  if (privateJob) return broadcastTick(bot, env);
-
-  const groupJob = await db.getRunningGroupBroadcast(env.DB);
-  if (groupJob) return groupBroadcastTick(bot, env);
+  return withLock(env, 'delivery', async () => {
+    await ensureDeploymentNotice(bot,env);
+    const group = await db.getRunningGroupBroadcast(env.DB);
+    const ready = group && group.retry_at<=nowSec();
+    if (ready && Math.floor(nowSec()/60)%2===0) return groupBroadcastTick(bot,env,group);
+    const update = await db.getRunningDeploymentNotice(env.DB);
+    if (update) return deploymentNoticeBatch(bot,env,update);
+    if (await db.getRunningBroadcast(env.DB)) return broadcastTick(bot,env);
+    if (ready) return groupBroadcastTick(bot,env,group);
+  },960);
 }
 
 /**

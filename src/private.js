@@ -1,10 +1,13 @@
+import { registerFeedback, label as feedbackLabel } from './feedback.js';
+import { resumeJoins } from './admission.js';
+import { editChoice, finishEdit, approveBatch } from './dictionary-editor.js';
 import { InlineKeyboard, InputFile } from 'grammy';
 import { DateTime } from 'luxon';
 import * as db from './db.js';
 import * as logic from './logic.js';
 import * as seats from './seats.js';
 import * as ai from './ai.js';
-import { t, helpText, LANGS, BEGINNER_FAQ, BEGINNER_FAQ_CONTEXT } from './i18n.js';
+import { t, helpText, GROUP_ADMIN_HELP, LANGS, BEGINNER_FAQ, BEGINNER_FAQ_CONTEXT } from './i18n.js';
 import { replaceMessage } from './replace.js';
 import { buildBackupSql, backupFile } from './backup.js';
 import { refreshDailyStatus } from './status.js';
@@ -86,11 +89,28 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     const suggester = await db.getUser(env.DB, suggestion.user_id);
     const name = suggester?.first_name || suggester?.username || `User ${suggestion.user_id}`;
     return `<b>📚 Dictionary suggestion #${suggestion.id}</b>\n` +
-      `<b>${ai.toTelegramHtml(suggestion.word)}</b>\n\n` +
-      `🇮🇷 ${ai.toTelegramHtml(suggestion.meaning_fa)}\n` +
-      `🇬🇧 ${ai.toTelegramHtml(suggestion.meaning_en)}\n\n` +
+      `<b>${escHtml(suggestion.word)}</b>\n\n` +
+      `🇮🇷 ${escHtml(suggestion.meaning_fa)}\n` +
+      `🇬🇧 ${escHtml(suggestion.meaning_en)}\n\n` +
       `Suggested by: <a href="tg://user?id=${Number(suggestion.user_id)}">${escHtml(name)}</a> ` +
       `(ID <code>${Number(suggestion.user_id)}</code>)`;
+  }
+
+  function batchView(batch) {
+      let words = [];
+      try { words = JSON.parse(batch.words || '[]'); } catch {}
+      const name = batch.first_name || batch.username || `User ${batch.user_id}`;
+      const who = `<a href="tg://user?id=${Number(batch.user_id)}">${escHtml(name)}</a> (ID: <code>${Number(batch.user_id)}</code>)`;
+      const compact = words.reduce((n,w) => n+w.word.length+w.fa.length+w.en.length,0) > 3350;
+      const showValue = x => escHtml(compact && x.length > 80 ? x.slice(0,78)+'…' : x);
+      const body = `<b>📥 Words suggested by user</b>\n\n👤 ${who}\n📅 ${escHtml(batch.report_date)}\n\n` +
+        words.map((w, i) => `${i + 1}. <b>${showValue(w.word)}</b>\n   🇮🇷 ${showValue(w.fa)}\n   🇬🇧 ${showValue(w.en)}`).join('\n\n');
+      const kb = new InlineKeyboard()
+        .text('✅ Approve all', `a:wordapprove:${batch.id}`)
+        .text('❌ Reject all', `a:wordreject:${batch.id}`).row()
+        .text('✏️ Edit', `a:wordedit:${batch.id}`).row()
+        .text('⬅️ Word suggestions', 'a:words');
+      return { body, kb };
   }
 
   function showLang(ctx, withBack = false, lang = 'en', backTo = 'menu') {
@@ -109,8 +129,19 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     return show(ctx, withNote(note, t(user.lang || 'de', 'translation_language_prompt')), kb);
   }
 
+  function documentLanguage(user) {
+    const selected = user?.lang === 'de' ? user.translation_lang : user?.lang;
+    return ['fa','en'].includes(selected) ? selected : null;
+  }
+  const documentKey = user => `rules_pdf_sent_${RULES_VERSION}_g1_${documentLanguage(user)}_${user.user_id}`;
+  function rulesFile(user) {
+    const lang = documentLanguage(user);
+    if (!['fa','en'].includes(lang)) throw Error('Choose a document language first');
+    return new InputFile(rulesPdfBytes(lang), `Strenger-Lehrer-Rules-${lang.toUpperCase()}.pdf`);
+  }
+
   async function sendRulesPdf(ctx, user, force = false) {
-    const sentKey = `rules_pdf_sent_${RULES_VERSION}_${user.user_id}`;
+    const sentKey = documentKey(user);
     const previousRaw = await db.getState(env.DB, 0, sentKey);
     if (!force && previousRaw) return false;
     if (force && previousRaw) {
@@ -121,7 +152,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       } catch { previousIds = [Number(previousRaw)]; }
       await Promise.all(previousIds.filter(Number.isSafeInteger).map(id => ctx.api.deleteMessage(user.user_id, id).catch(() => {})));
     }
-    const document = new InputFile(rulesPdfBytes(), 'Strenger-Lehrer-Rules-EN-FA.pdf');
+    const document = rulesFile(user);
     const sent = await ctx.replyWithDocument(document, { caption: t(user.lang || 'en', 'rules_pdf_caption') });
     if (sent?.message_id) await db.setState(env.DB, 0, sentKey, JSON.stringify([Number(sent.message_id)]));
     return true;
@@ -137,11 +168,11 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   }
 
   async function finishLanguageSelection(ctx, user, note = '') {
-    if (!hasCurrentConsent(user)) return showRules(ctx, user, true, note);
     if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) {
       const langReturn = await db.getState(env.DB, 0, `lang_return_${user.user_id}`);
       return showTranslationLanguage(ctx, user, langReturn === 'settings' ? 'settings' : 'onboarding', note);
     }
+    if (!hasCurrentConsent(user)) return showRules(ctx, user, true, note);
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) return showChannelJoin(ctx, user, note);
     const returnTo = await db.getState(env.DB, 0, `lang_return_${user.user_id}`);
@@ -152,6 +183,8 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   }
 
   async function showRules(ctx, user, withAccept, note = '') {
+    if (!user.lang) return showLang(ctx);
+    if (!documentLanguage(user)) return showTranslationLanguage(ctx,user,'onboarding',note);
     const accepted = hasCurrentConsent(user);
     if (withAccept && !accepted) {
       try { await sendRulesPdf(ctx, user, false); }
@@ -243,7 +276,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     const visibility = getMainMenuVisibility({
       hasLevel: Boolean(user.level),
       isMember: groups.length > 0,
-      isQueued: Boolean(queueRow),
+      isQueued: Boolean(queueRow) && !groups.some(g => g.level !== seats.EXCL),
     });
     const kb = new InlineKeyboard();
 
@@ -252,14 +285,16 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
     if (visibility.showChooseLevel) kb.text(t(lang, 'b_level'), 'lvl');
     else if (visibility.showChangeLevel) kb.text(t(lang, 'b_change'), 'chg');
-    if (visibility.showQueuePosition) kb.text(t(lang, 'b_queue'), 'qpos').row();
+    if (visibility.showQueuePosition || queueRow || (groups.length && (await db.getActiveInvitesForUser(env.DB, user.user_id)).length)) kb.text(t(lang, 'b_queue'), 'qpos').row();
     else if (visibility.showChooseLevel || visibility.showChangeLevel) kb.row();
     if (visibility.showStreak && visibility.showLeaderboard) {
       kb.text(t(lang, 'b_streak'), 'streak').text(t(lang, 'b_lb'), 'lb').row();
     }
+    kb.text(feedbackLabel(lang,'suggestions'),'fb:home').text(feedbackLabel(lang,'points'),'fb:points').row();
     kb.text(t(lang, 'b_settings'), 'settings').text(t(lang, 'b_help'), 'help').row();
     if (isAdmin(ctx.from.id)) kb.text('🛠 Admin panel', 'a:menu').row();
-    return show(ctx, withNote(note, t(lang, 'menu')), kb);
+    const welcome = await panelText('custom_welcome');
+    return show(ctx, withNote(note, withNote(welcome,t(lang, 'menu'))), kb);
   }
 
   async function showSettings(ctx, user, note = '') {
@@ -273,13 +308,22 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     return show(ctx, withNote(note, t(lang, 'settings_title')), kb);
   }
 
+  // The old editor stored JSON even for plain text but never displayed it.
+  // Show only notes deliberately saved with the current editor.
+  async function panelText(key) {
+    try {
+      const row = JSON.parse(await db.getState(env.DB,0,key));
+      return row?.visible && typeof row.text==='string' ? row.text.slice(0,1200) : '';
+    } catch { return ''; }
+  }
+
   async function showHelpMenu(ctx, lang) {
     const kb = new InlineKeyboard()
       .text(t(lang, 'b_faq'), 'faq').row()
       .text(t(lang, 'b_help_guide'), 'help:guide').text(t(lang, 'b_rules'), 'rules').row()
       .text(t(lang, 'b_contact_admin'), 'sup').row()
       .text(t(lang, 'b_back'), 'menu');
-    return show(ctx, `${t(lang, 'b_help')}\n\n${t(lang, 'help_menu_prompt')}`, kb);
+    return show(ctx, withNote(await panelText('custom_help'), `${t(lang, 'b_help')}\n\n${t(lang, 'help_menu_prompt')}`), kb);
   }
 
   function faqKeyboard(lang) {
@@ -289,8 +333,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       const label = `${index + 1}. ${question}`;
       kb.text(label.length > 62 ? `${label.slice(0, 59)}…` : label, `faqq:${index}`).row();
     });
-    kb.text(t(lang, 'b_ask_question'), 'faq:ask').row()
-      .text(t(lang, 'b_back'), 'help');
+    kb.text(t(lang, 'b_back'), 'help');
     return kb;
   }
 
@@ -323,7 +366,12 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     let answer = '';
     let provider = 'unavailable';
     try {
-      if (ai.isAdminOnlySupportQuestion(text)) {
+      if (ctx.chat?.type === 'private' && ctx.from.id === user.user_id && isAdmin(ctx.from.id)) {
+        const history = await db.getGroqChatHistory(env.DB, user.user_id);
+        const result = await ai.adminSupportChat(env, lang, text, history, helpText(lang, true));
+        answer = result.response;
+        provider = result.provider;
+      } else if (ai.isAdminOnlySupportQuestion(text)) {
         const answers = {
           en: 'That option is not part of the regular user features. Please return to Help to see the features available to you.',
           de: 'Diese Option gehört nicht zu den normalen Nutzerfunktionen. Gehe bitte zurück zu Help, um die verfügbaren Funktionen zu sehen.',
@@ -441,7 +489,9 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   const guarded = (fn) => async (ctx) => {
     await ctx.answerCallbackQuery?.().catch(() => {});
     // Admins can use Help and AI Support without completing ordinary-user onboarding.
-    const user = isAdmin(ctx.from.id) ? await getUser(ctx) : await gate(ctx);
+    if (ctx.chat?.type !== 'private') return;
+    const supportRoute = /^(?:help(?::guide)?|faq(?::ask)?|faqq:\d+|ai_support(?::clear)?)$/.test(ctx.callbackQuery?.data || '');
+    const user = isAdmin(ctx.from.id) && supportRoute ? await getUser(ctx) : await gate(ctx);
     if (!user) return;
     const readyUser = { ...user, lang: user.lang || 'en' };
     return fn(ctx, readyUser, readyUser.lang);
@@ -459,6 +509,9 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     .text(t(lang, 'b_back'), 'menu');
 
   async function reportSeatResult(ctx, lang, res) {
+    if (res.status === 'unavailable') return show(ctx, t(lang, 'level_unavailable'), backKb(lang));
+    if (res.status === 'pending') return show(ctx, t(lang, 'level_pending'), new InlineKeyboard()
+      .text(t(lang,'b_queue'), 'qpos').row().text(t(lang,'b_back'),'menu'));
     if (res.status === 'cooldown') return show(ctx, t(lang, 'cooldown', { days: res.days }), backKb(lang));
     if (res.status === 'banned') return show(ctx, t(lang, 'group_banned'), backKb(lang));
     if (res.status === 'invited') return show(ctx, t(lang, 'invite_sent'), backKb(lang));
@@ -475,6 +528,13 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       `⛔ Admin only.\nYour account: <a href="tg://user?id=${Number(ctx.from.id)}">${escHtml(name)}</a> (ID <code>${Number(ctx.from.id)}</code>)\n` +
       '(If this is you: set the ADMIN_ID secret to this number and redeploy.)', { parse_mode: 'HTML' });
   };
+
+  const handleFeedback = registerFeedback(bot,env,{show,gate:async ctx=>{
+    if(!isAdmin(ctx.from.id))return gate(ctx);
+    const user=await getUser(ctx);
+    if(user.consent_withdrawn_at || await db.isBotAccessBanned(env.DB,user.user_id))return gate(ctx);
+    return {...user,lang:user.lang||'en'};
+  }});
 
   // ---------- commands that work everywhere ----------
   bot.command('id', async (ctx) => {
@@ -511,25 +571,30 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
         includeAdmin = member.status === 'administrator' || member.status === 'creator';
       } catch { /* do not expose admin commands if Telegram cannot verify the role */ }
     }
-    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'help', () => ctx.reply(helpText(lang, includeAdmin)));
+    if (includeAdmin) {
+      const guide = isAdmin(ctx.from.id) ? helpText(lang, true) : helpText(lang, false) + '\n\n' + GROUP_ADMIN_HELP;
+      await ctx.api.sendMessage(ctx.from.id, guide).catch(() => {});
+    }
+    await replaceMessage(ctx.api, env.DB, ctx.chat.id, 'help', () => ctx.reply(helpText(lang, false)));
   });
 
   async function infoCommand(ctx, kind) {
     if (!ctx.from) return;
     if (ctx.chat.type === 'private') {
-      const user = await gate(ctx);
+      const user = kind === 'faq' && isAdmin(ctx.from.id) ? await getUser(ctx) : await gate(ctx);
       if (!user) return;
-      return kind === 'rules' ? showRules(ctx, user, false) : showFaqMenu(ctx, user, user.lang);
+      return kind === 'rules' ? showRules(ctx, user, false) : showFaqMenu(ctx, user, user.lang || 'en');
     }
     const u = await db.getUser(env.DB, ctx.from.id);
     const lang = u?.lang || 'en';
     await dmThenNote(ctx, lang, async (api) => {
       if (kind === 'rules') {
-        const sentDocument = await api.sendDocument(ctx.from.id, new InputFile(rulesPdfBytes(), 'Strenger-Lehrer-Rules-EN-FA.pdf'), {
+        if (!documentLanguage(u)) return api.sendMessage(ctx.from.id, 'Bitte öffne /start und wähle deine Sprache. · Choose your language with /start. · با /start زبان خود را انتخاب کنید.');
+        const sentDocument = await api.sendDocument(ctx.from.id, rulesFile(u), {
           caption: t(lang, 'rules_pdf_caption'),
         });
         if (sentDocument?.message_id) {
-          const key = `rules_pdf_sent_${RULES_VERSION}_${ctx.from.id}`;
+          const key = documentKey(u);
           const existing = await db.getState(env.DB, 0, key);
           let ids = [];
           try {
@@ -554,84 +619,6 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   bot.command('faq', (ctx) => infoCommand(ctx, 'faq'));
 
 
-  // Translation commands
-  async function handleTranslate(ctx, targetLang) {
-    const user = await db.upsertUser(env.DB, ctx.from.id, ctx.from.username || null, ctx.from.first_name || null)
-      .then(() => db.getUser(env.DB, ctx.from.id));
-    const lang = user?.lang || (ctx.from?.language_code?.startsWith('de') ? 'de' :
-                 ctx.from?.language_code?.startsWith('fa') ? 'fa' : 'en');
-    if (!hasCurrentConsent(user) || await db.isBotAccessBanned(env.DB, ctx.from.id)) {
-      const username = String(bot.botInfo?.username || env.BOT_USERNAME || '').replace(/^@/, '');
-      const link = username ? `https://t.me/${username}?start=consent` : null;
-      return ctx.reply(t(lang, 'onboarding_required'),
-        link ? { reply_markup: new InlineKeyboard().url(t(lang, 'b_open_bot'), link) } : {});
-    }
-
-    if (!ctx.message?.reply_to_message) {
-      return ctx.reply(t(lang, 'translate_usage'));
-    }
-    
-    const sourceMsg = ctx.message.reply_to_message;
-    const sourceText = sourceMsg.text || sourceMsg.caption || '';
-    if (!sourceText) {
-      return ctx.reply(t(lang, 'translate_no_text'));
-    }
-    
-    const langLabel = targetLang === 'en' ? 'English' : 'Persian';
-    const targetLangCode = targetLang === 'en' ? 'en' : 'fa';
-    
-    // Check deduplication (24h Tehran day)
-    const existing = await db.getTranslationRecord(env.DB, ctx.chat.id, sourceMsg.message_id, targetLangCode);
-    if (existing) {
-      return ctx.reply(ai.toTelegramHtml(t(lang, 'translate_already', { lang: langLabel, translation: existing.translation.slice(0, 3900) })), { parse_mode: 'HTML' });
-    }
-    
-    // Rate limits
-    const now = DateTime.now().setZone('Asia/Tehran');
-    const tehranDayStart = now.startOf('day').toMillis();
-    const tehranHourStart = now.startOf('hour').toMillis();
-    const tehranMinuteStart = now.startOf('minute').toMillis();
-    
-    const [userMinuteCount, groupCount, dayCount] = await Promise.all([
-      db.getUserTranslationCount(env.DB, ctx.from.id, tehranMinuteStart), // per-minute
-      (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') 
-        ? db.getGroupTranslationCount(env.DB, ctx.chat.id, tehranHourStart)
-        : Promise.resolve(0),
-      db.getUserTranslationCount(env.DB, ctx.from.id, tehranDayStart) // per-day
-    ]);
-    
-    if (userMinuteCount >= 10) {
-      return ctx.reply(t(lang, 'translate_rate_limit_minute'));
-    }
-    if (groupCount >= 50) {
-      return ctx.reply(t(lang, 'translate_rate_limit_hour'));
-    }
-    if (dayCount >= 200) {
-      return ctx.reply(t(lang, 'translate_rate_limit_day'));
-    }
-    
-    const loading = await ctx.reply(t(lang, 'translate_working', { lang: langLabel }));
-    
-    try {
-      const translation = await ai.translateMessage(env, sourceText, targetLangCode);
-      
-      // Save record
-      await db.setTranslationRecord(env.DB, ctx.chat.id, sourceMsg.message_id, targetLangCode, translation);
-      await db.incrementTranslationCount(env.DB, ctx.from.id);
-      if (ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') {
-        await db.incrementGroupTranslationCount(env.DB, ctx.chat.id);
-      }
-      
-      return ctx.reply(ai.toTelegramHtml(t(lang, 'translate_result', { lang: langLabel, translation: translation.slice(0, 3900) })), { parse_mode: 'HTML' });
-    } catch (e) {
-      console.error('Translation failed', e);
-      return ctx.reply(t(lang, 'translate_failed'));
-    }
-  }
-  
-  bot.command('translate-e', (ctx) => handleTranslate(ctx, 'en'));
-  bot.command('translate-f', (ctx) => handleTranslate(ctx, 'fa'));
-
   // ---------- onboarding ----------
   bot.chatType('private').command('start', async (ctx) => {
     const noticeId = Number(await db.getState(env.DB, ctx.from.id, 'deployment_notice_message_id') || 0);
@@ -645,6 +632,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (await db.isBotAccessBanned(env.DB, user.user_id)) return ctx.reply(t(user.lang || 'en', 'bot_access_banned'));
     if (!user.lang) return showLang(ctx);
     if (!hasCurrentConsent(user)) return showRules(ctx, user, true);
+    await resumeJoins(bot,env,ctx.from).catch(e => console.error('Pending join retry',e.message));
     if (user.lang === 'de' && !['fa', 'en'].includes(user.translation_lang)) return showTranslationLanguage(ctx, user, 'onboarding');
     const inChannel = await checkChannelMembership(ctx, user.user_id);
     if (!inChannel) return showChannelJoin(ctx, user);
@@ -677,7 +665,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     const returnTo = await db.getState(env.DB, 0, `translation_lang_return_${user.user_id}`);
     await db.delState(env.DB, 0, `translation_lang_return_${user.user_id}`);
     const note = t(updated.lang, 'translation_language_saved');
-    if (returnTo === 'settings') {
+    if (returnTo === 'settings' && hasCurrentConsent(updated)) {
       await db.delState(env.DB, 0, `lang_return_${user.user_id}`);
       return showSettings(ctx, updated, note);
     }
@@ -688,7 +676,8 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     await ctx.answerCallbackQuery().catch(() => {});
     const user = await getUser(ctx);
     if (!user.lang) return showLang(ctx);
-    const pdfStateKey = `rules_pdf_sent_${RULES_VERSION}_${user.user_id}`;
+    if (!documentLanguage(user)) return showTranslationLanguage(ctx,user,'onboarding');
+    const pdfStateKey = documentKey(user);
     const pdfSent = await db.getState(env.DB, 0, pdfStateKey);
     if (!pdfSent) return showRules(ctx, user, true);
     // Remove every onboarding copy as soon as the user explicitly accepts.
@@ -706,7 +695,8 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       consented_at: consentedAt,
       consent_withdrawn_at: null,
     });
-    const updated = { ...user, rules_ok: 1, consent_version: RULES_VERSION, consented_at: consentedAt, consent_withdrawn_at: null };
+    await resumeJoins(bot,env,ctx.from).catch(e => console.error('Pending join check',e.message));
+    const updated = { ...await db.getUser(env.DB,user.user_id), rules_ok: 1, consent_version: RULES_VERSION, consented_at: consentedAt, consent_withdrawn_at: null };
     await db.logAnalyticsEvent(env.DB, 'rules_consent_accepted', {
       userId: user.user_id, properties: { rules_version: RULES_VERSION, language: user.lang },
     }).catch(e => console.warn('consent analytics failed', e?.message || e));
@@ -716,6 +706,8 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   bot.callbackQuery('rules:pdf', async (ctx) => {
     await ctx.answerCallbackQuery().catch(() => {});
     const user = await getUser(ctx);
+    if (!user.lang) return showLang(ctx);
+    if (!documentLanguage(user)) return showTranslationLanguage(ctx,user,'onboarding');
     try { await sendRulesPdf(ctx, user, true); }
     catch (e) { console.error('rules PDF resend failed', e?.description || e?.message || e); }
     return hasCurrentConsent(user) ? showRules(ctx, user, false) : showRules(ctx, user, true);
@@ -821,7 +813,6 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     const cd = await seats.cooldownDays(env, user.user_id);
     if (cd) return show(ctx, t(lang, 'cooldown', { days: cd }), backKb(lang));
     const level = ctx.match[1];
-    await db.updateUser(env.DB, user.user_id, { level });
     const res = await seats.requestSeat(bot, env, user.user_id, level);
     return reportSeatResult(ctx, lang, res);
   }));
@@ -849,13 +840,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (wait > 0) return show(ctx, t(lang, 'change_wait', { days: Math.ceil(wait / 86400) }), backKb(lang, backTo));
     if (level === user.level) return show(ctx, t(lang, 'change_same'), backKb(lang, backTo));
 
-    await seats.cancelUserSeat(bot, env, user.user_id);
-    await db.updateUser(env.DB, user.user_id, { level, last_level_change: seats.nowSec() });
-    seats.fillSeats(bot, env, user.level).catch((e) => console.error(e));   // old seat → next in queue
     const res = await seats.requestSeat(bot, env, user.user_id, level);
-    if (res.status === 'invited' || res.status === 'queued') {
-      await ctx.reply(t(lang, 'level_changed', { level: levelLabel(level) })).catch(() => {});
-    }
     return reportSeatResult(ctx, lang, res);
   }));
 
@@ -880,7 +865,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     const q = await db.getQueueRow(env.DB, user.user_id);
     if (!q) return show(ctx, t(lang, 'queue_none'), backKb(lang));
     await seats.releaseWaiting(bot, env, user.user_id);
-    return showMenu(ctx, { ...user, level: null }, t(lang, 'left_queue'));
+    return showMenu(ctx, await db.getUser(env.DB, user.user_id), t(lang, 'left_queue'));
   }));
 
   bot.callbackQuery('inv:again', guarded(async (ctx, user, lang) => {
@@ -892,7 +877,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
   bot.callbackQuery('inv:cancel', guarded(async (ctx, user, lang) => {
     await seats.releaseWaiting(bot, env, user.user_id);
-    return showMenu(ctx, { ...user, level: null }, t(lang, 'invite_cancelled'));
+    return showMenu(ctx, await db.getUser(env.DB, user.user_id), t(lang, 'invite_cancelled'));
   }));
 
   // ---------- streak / leaderboard / reminders ----------
@@ -1010,6 +995,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
   bot.chatType('private').command('panel', async (ctx) => {
     if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
+    await db.delState(env.DB, 0, `ai_support_${ctx.from.id}`);
     return showAdminMenu(ctx);
   });
 
@@ -1022,6 +1008,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   bot.chatType('private').command('ban', async (ctx) => {
     if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
     const targetId = parseAdminTarget(ctx);
+    if (isAdmin(targetId)) return ctx.reply('Configured admins cannot be banned.');
     if (!targetId || targetId === ctx.from.id) return ctx.reply('Usage: /ban <telegram_user_id> (or reply to a member message).');
     await db.setBotAccessBan(env.DB, targetId, ctx.from.id, 'global_access_ban');
     await db.logAnalyticsEvent(env.DB, 'admin_global_ban', { userId: targetId, properties: { admin_id: ctx.from.id } }).catch(() => {});
@@ -1065,10 +1052,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   // ---------- private text: admin reply / broadcast text / support message / learning drafts ----------
   bot.chatType('private').command('aitest', async ctx => {
     if (!isAdmin(ctx.from.id)) return denyAdmin(ctx);
-    const loading = await ctx.reply('Testing configured AI providers…');
+    const loading = await ctx.reply('Checking AI configuration (no inference requests)…');
     const result = await ai.checkProviders(env);
     await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
-    return show(ctx, 'AI connection test\n\n' + result.join('\n'), aBack());
+    return show(ctx, result.join('\n'), aBack());
   });
 
   bot.chatType('private').on('message:text', async (ctx, next) => {
@@ -1091,51 +1078,13 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       return completeConsentWithdrawal(ctx, user);
     }
 
+    if (await handleFeedback(ctx,text)) return;
     if (isAdmin(ctx.from.id)) {
-      const dictionaryEditRaw = await db.getState(env.DB, 0, `dict_edit_${ctx.from.id}`);
-      if (dictionaryEditRaw) {
-        let editState = null;
-        try { editState = JSON.parse(dictionaryEditRaw); } catch {}
-        if (!editState || seats.nowSec() - Number(editState.started_at || 0) > 15 * 60) {
-          await db.delState(env.DB, 0, `dict_edit_${ctx.from.id}`);
-          if (editState?.prompt_message_id) await bot.api.deleteMessage(ctx.chat.id, Number(editState.prompt_message_id)).catch(() => {});
-          await ctx.deleteMessage().catch(() => {});
-          return ctx.reply('⏳ Dictionary edit expired. Open the suggestion again to edit it.');
-        }
-        if (!text.trim() || text.trim().length > 120) {
-          return ctx.reply('Please send one German word or short phrase (maximum 120 characters).');
-        }
-        try {
-          const translation = await ai.translateWord(env, text.trim());
-          await db.addAiSupportLog(env.DB, {
-            user_id: ctx.from.id, username: ctx.from.username || null,
-            first_name: ctx.from.first_name || null, lang: 'en',
-            question: `Admin dictionary edit: ${text.trim()}`,
-            answer: `German headword: ${translation.word || text.trim()}\nPersian: ${translation.fa}\nEnglish: ${translation.en}`,
-            provider: 'AI dictionary translation', feature: 'dictionary_edit', created_at: seats.nowSec(),
-          }).catch(e => console.error('dictionary edit audit log failed', e?.message || e));
-          const updated = await db.updateDictionarySuggestion(env.DB, Number(editState.suggestion_id), translation);
-          if (!updated) {
-            await db.delState(env.DB, 0, `dict_edit_${ctx.from.id}`);
-            await ctx.deleteMessage().catch(() => {});
-            return ctx.reply('This suggestion is no longer pending and cannot be edited.');
-          }
-          const suggestion = await db.getDictionarySuggestion(env.DB, Number(editState.suggestion_id));
-          await bot.api.editMessageText(Number(editState.chat_id), Number(editState.message_id),
-            await dictionarySuggestionAdminText(suggestion), {
-              parse_mode: 'HTML', reply_markup: dictionarySuggestionKeyboard(suggestion.id),
-              disable_web_page_preview: true,
-            });
-          await db.delState(env.DB, 0, `dict_edit_${ctx.from.id}`);
-          if (editState.prompt_message_id) await bot.api.deleteMessage(ctx.chat.id, Number(editState.prompt_message_id)).catch(() => {});
-          await ctx.deleteMessage().catch(() => {});
-          return ctx.reply('✅ Dictionary suggestion updated. It is still pending approval.');
-        } catch (e) {
-          console.error('dictionary suggestion edit failed', e?.description || e?.message || e);
-          return ctx.reply('❌ Could not translate that word. Please try another spelling or press Cancel.');
-        }
-      }
-
+      if (await finishEdit(ctx, env, text, async edit => {
+        if (edit.batch) return batchView(await db.getReportWordBatch(env.DB, edit.id));
+        const suggestion = await db.getDictionarySuggestion(env.DB, edit.id);
+        return { body: await dictionarySuggestionAdminText(suggestion), kb: dictionarySuggestionKeyboard(edit.id) };
+      })) return;
       // 1) reply to a support message
       const st = await db.getState(env.DB, 0, `reply_${ctx.from.id}`);
       if (st) {
@@ -1205,7 +1154,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
         });
         await ctx.deleteMessage().catch(() => {});
         if (!draft) return showAnnouncementList(ctx, '❌ Could not save the new announcement. Please try again.');
-        return showAnnouncementDraft(ctx, draft, '✅ Your announcement is saved as a draft. Review it before publishing.');
+        return showAnnouncementDraft(ctx, draft, 'Draft saved.');
       }
 
       // 5) Broadcast to one or more selected groups. Bot API sends bypass the
@@ -1219,11 +1168,11 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
           const chatIds = [...new Set((input.chat_ids || []).map(Number).filter(Number.isSafeInteger))];
           if (!chatIds.length) return ctx.reply('❌ No groups selected.');
           const body = text.slice(0, 3500);
-          await db.setState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`, JSON.stringify({ text: body, chat_ids: chatIds }));
+          await db.setState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`, JSON.stringify({ text: body, chat_ids: chatIds, message: ctx.message.message_id }));
           const allGroups = await db.getAllLevelGroups(env.DB);
           const names = allGroups.filter(g => chatIds.includes(Number(g.chat_id))).map(g => g.title || g.chat_id);
           const kb = new InlineKeyboard()
-            .text(`✅ Send to ${chatIds.length} groups`, 'a:bcgpost')
+            .text(`✅ Send to ${chatIds.length} groups`, 'a:bcgpost:'+ctx.message.message_id)
             .text('✖️ Cancel', 'a:bcgcancel');
           await ctx.deleteMessage().catch(() => {});
           return show(ctx, `📢 Group broadcast preview\n\nGroups:\n${names.map(n => `• ${n}`).join('\n')}\n\nMessage:\n\n${body}\n\nSend this message to the selected groups?`, kb);
@@ -1285,8 +1234,8 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       const grpMsg = await db.getState(env.DB, 0, `grpm_${ctx.from.id}`);
       if (grpMsg) {
         await db.delState(env.DB, 0, `grpm_${ctx.from.id}`);
-        if (seats.nowSec() - Number(grpMsg) < BCAST_WINDOW) {
-          const chatId = Number(grpMsg);
+        const { started, chatId } = JSON.parse(grpMsg);
+        if (seats.nowSec() - started < BCAST_WINDOW && await db.getLevelGroup(env.DB,chatId)) {
           try {
             await bot.api.sendMessage(chatId, text.slice(0, 3500));
             await ctx.deleteMessage().catch(() => {});
@@ -1298,29 +1247,27 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
         }
       }
 
-      // 6) Legacy rules-editor state: the user-facing policy is now a versioned bilingual PDF.
+      // 6) Legacy rules-editor state: the user-facing policy is now a versioned rules PDFs.
       const rulesEdit = await db.getState(env.DB, 0, `rules_edit_${ctx.from.id}`);
       if (rulesEdit) {
         await db.delState(env.DB, 0, `rules_edit_${ctx.from.id}`);
         await ctx.deleteMessage().catch(() => {});
-        return show(ctx, `Rules are maintained in the versioned bilingual PDF (${RULES_VERSION}). Update assets/rules-bilingual.html and regenerate src/rules-pdf.js, then deploy a new rules version.`,
+        return show(ctx, `Rules are maintained in the versioned rules PDFs (${RULES_VERSION}). Update assets/rules-bilingual.html and regenerate src/rules-pdf.js, then deploy a new rules version.`,
           new InlineKeyboard().text('📜 Rules & Consent PDF', 'a:rules'));
       }
     }
 
     // 7) Texts & Settings editor
     const textsEdit = await db.getState(env.DB, 0, `texts_edit_${ctx.from.id}`);
-    if (textsEdit) {
+    if (textsEdit && isAdmin(ctx.from.id)) {
       await db.delState(env.DB, 0, `texts_edit_${ctx.from.id}`);
       try {
-        const key = textsEdit;
-        let value;
-        if (key === 'custom_ai_prompt' || key === 'custom_channel_msgs') {
-          value = JSON.parse(text);
-        } else {
-          value = text.slice(0, 10000);
+        if (!['custom_welcome','custom_help'].includes(textsEdit)) return showAdminSettings(ctx);
+        if (text.length>1200) {
+          await db.setState(env.DB,0,`texts_edit_${ctx.from.id}`,textsEdit);
+          return ctx.reply('Please use 1–1,200 characters.');
         }
-        await db.setState(env.DB, 0, key, JSON.stringify(value));
+        await db.setState(env.DB, 0, textsEdit, JSON.stringify({visible:true,text}));
         await ctx.deleteMessage().catch(() => {});
         return show(ctx, '✅ Saved!', new InlineKeyboard().text('⚙️ Texts & Settings', 'a:texts'));
       } catch (e) {
@@ -1328,10 +1275,12 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       }
     }
 
-    const userRecord = isAdmin(ctx.from.id) ? await getUser(ctx) : await gate(ctx);
+    const aiSupportState = await db.getState(env.DB, 0, `ai_support_${ctx.from.id}`);
+    const userRecord = isAdmin(ctx.from.id) && aiSupportState ? await getUser(ctx) : await gate(ctx);
     if (!userRecord) return;
     const user = { ...userRecord, lang: userRecord.lang || 'en' };
 
+    if (aiSupportState && isAdmin(ctx.from.id)) return answerSupportQuestion(ctx, user, text);
     // Check for learning draft mode first
     if (await learning.handleText(ctx, user, user.lang, text)) {
       return; // handled by learning module
@@ -1339,7 +1288,6 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
     // AI Support questions and FAQ follow-ups use one response path so every
     // question/answer pair is recorded consistently in the persistent D1 audit log.
-    const aiSupportState = await db.getState(env.DB, 0, `ai_support_${user.user_id}`);
     if (aiSupportState) return answerSupportQuestion(ctx, user, text, 'ai_support');
 
     const since = Number(await db.getState(env.DB, 0, `support_${user.user_id}`) || 0);
@@ -1353,11 +1301,14 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   async function showAdminMenu(ctx, note = '') {
     const open = await db.countOpenSupport(env.DB);
     const wordBatches = await db.countPendingReportWordBatches(env.DB);
+    const feedback = await env.DB.prepare("SELECT COUNT(*) n FROM feedback WHERE status='pending' OR (status='approved' AND category='idea' AND priority IS NULL)").first();
     const kb = new InlineKeyboard()
       // Required primary actions: row 1.
       .text('📢 Broadcast', 'a:bc').text('📣 Announcements', 'a:ann').row()
       // Required review actions: row 2.
       .text(`📥 Inbox (${open})`, 'a:inb').text(`📥 Words suggested (${wordBatches})`, 'a:words').row()
+      .text(`📋 Review suggestions (${feedback.n})`, 'review:list').text('💬 My suggestions','fb:home').row()
+      .text('🗺 Roadmap','review:roadmap').text('🔐 Group admission', 'locks').row()
       // Group overview, backup and all configuration live behind dedicated panels.
       .text('📊 Groups & Backup', 'a:overview').text('⚙️ Settings', 'a:settings').row()
       .text('⬅️ Back', 'menu');
@@ -1375,12 +1326,17 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   async function showAdminSettings(ctx, note = '') {
     const quizLimit = await db.getQuizDailyLimit(env.DB);
     const dictPending = await db.countPendingDictionary(env.DB);
+    const legacy = await env.DB.prepare(`SELECT 1 FROM bot_state WHERE chat_id=0
+      AND key IN ('vocab_suggestions_pending','vocab_suggestions_approved')
+      AND CASE WHEN json_valid(value) THEN json_array_length(value)>0 ELSE 0 END LIMIT 1`).first();
     const kb = new InlineKeyboard()
       .text('📏 Character limit', 'a:lim').text('⚠️ Missed-day limit', 'a:miss').row()
       .text(`🎯 Quiz limit (${quizLimit})`, 'a:quiz').text('🔄 Refresh queues', 'a:ref').row()
       .text('🟡 Excuse member', 'a:exc').text('📤 Message a group', 'a:grpmsg').row()
-      .text(`📚 Dictionary (${dictPending})`, 'a:dict').text('📖 Vocabulary', 'a:vocab').row()
-      .text('❓ FAQ / AI Logs', 'a:faq').text('🧪 AI connection test', 'a:aitest').row()
+      .text(`📚 Dictionary (${dictPending})`, 'a:dict');
+    if (legacy) kb.text('📖 Legacy vocabulary', 'a:vocab');
+    kb.row()
+      .text('❓ FAQ / AI Logs', 'a:faq').text('🧪 AI configuration check', 'a:aitest').row()
       .text('📜 Rules & Consent PDF', 'a:rules').text('📝 Texts & Settings', 'a:texts').row()
       .text('⬅️ Admin panel', 'a:menu');
     return show(ctx, withNote(note, '⚙️ Admin Settings & Tools'), kb);
@@ -1546,7 +1502,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       kb.text(`${status} ${draft.title}`.slice(0, 60), `a:annopen:${draft.id}`).row();
     }
     kb.text('⬅️ Announcements', 'a:ann');
-    const text = `📝 Announcement drafts\n\nShowing the 5 most recent drafts. This screen does not delete older saved drafts.\nYou can preview, edit, publish, or remove a draft from the bot list. Removing a draft never deletes a post already published in the channel.\n\n${note}`;
+    const text = `📝 Announcement drafts\n\nLatest 5\n\n${note}`;
     return show(ctx, text.trim(), kb);
   }
 
@@ -1605,10 +1561,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (act === 'settings') return showAdminSettings(ctx);
     if (act === 'overview' || act === 'sum' || act === 'grp') return showAdminOverview(ctx);
     if (act === 'aitest') {
-      const loading = await ctx.reply('Testing configured AI providers…');
+      const loading = await ctx.reply('Checking AI configuration (no inference requests)…');
       const result = await ai.checkProviders(env);
       await ctx.api.deleteMessage(ctx.chat.id, loading.message_id).catch(() => {});
-      return show(ctx, 'AI connection test\n\n' + result.join('\n'), aBack());
+      return show(ctx, result.join('\n'), aBack());
     }
 
     // ---- backup ----
@@ -1687,19 +1643,20 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     }
 
     if (act === 'bcgpost') {
-      let draft = null;
-      try { draft = JSON.parse(await db.getState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`) || 'null'); } catch {}
-      if (!draft?.text || !Array.isArray(draft.chat_ids) || !draft.chat_ids.length) {
-        return showBroadcastMenu(ctx, '❌ No group broadcast draft found.');
+      const raw=await db.getState(env.DB,0,'group_bcast_draft_'+ctx.from.id);
+      const draft=raw && JSON.parse(raw);
+      if (!draft?.text || !draft.chat_ids?.length || String(draft.message)!==String(a)) {
+        return showBroadcastMenu(ctx,'This preview has expired.');
       }
-      const chatIds = [...new Set(draft.chat_ids.map(Number).filter(Number.isSafeInteger))];
-      const id = await db.createGroupBroadcast(env.DB, draft.text, chatIds, ctx.from.id, chatIds.length);
-      await Promise.all([
-        db.delState(env.DB, 0, `group_bcast_draft_${ctx.from.id}`),
-        db.delState(env.DB, 0, `group_bcast_selection_${ctx.from.id}`),
-      ]);
-      await showAdminMenu(ctx);
-      return sendTemporary(ctx, `✅ Group broadcast #${id} queued for ${chatIds.length} group(s). Persian/Arabic text is allowed.`, {}, 30);
+      const chatIds=[...new Set(draft.chat_ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n<0))];
+      if (!chatIds.length) return showBroadcastMenu(ctx,'No groups selected.');
+      const id=await db.queueGroupDraft(env.DB,ctx.from.id,raw,draft,chatIds);
+      if(!id) return;
+      await db.delState(env.DB,0,'group_bcast_selection_'+ctx.from.id);
+      const task=seats.startGroupDelivery(bot,env).catch(e=>console.error('Group delivery deferred',e.message));
+      if(helpers.defer) helpers.defer(task);
+      else await task;
+      return showAdminMenu(ctx,`📢 Broadcast #${id} · ${chatIds.length} groups`);
     }
 
     // ---- send message to group ----
@@ -1719,7 +1676,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       const chatId = Number(a);
       const group = await db.getLevelGroup(env.DB, chatId);
       if (!group) return showAdminMenu(ctx, 'Group not found.');
-      await db.setState(env.DB, 0, `grpm_${ctx.from.id}`, String(chatId));
+      await db.setState(env.DB, 0, `grpm_${ctx.from.id}`, JSON.stringify({ chatId, started: seats.nowSec() }));
       const title = group.title || chatId;
       return show(ctx, `📤 Send Message to: ${title} (${group.level})\n\nWrite your message now (Farsi/English/German allowed - sent via bot so Persian filter won't delete it):`, new InlineKeyboard().text('✖️ Cancel', 'a:grpmsg'));
     }
@@ -1886,43 +1843,15 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       return;
     }
 
-    if (act === 'de') {
-      const suggestion = await db.getDictionarySuggestion(env.DB, Number(a));
-      if (!suggestion || suggestion.status !== 'pending') return showAdminSettings(ctx, 'This dictionary suggestion is no longer pending.');
-      const originalMessageId = Number(ctx.callbackQuery?.message?.message_id || 0);
-      await db.setState(env.DB, 0, `dict_edit_${ctx.from.id}`, JSON.stringify({
-        suggestion_id: Number(suggestion.id), chat_id: Number(ctx.chat.id),
-        message_id: originalMessageId, started_at: seats.nowSec(), prompt_message_id: 0,
-      }));
-      await ctx.editMessageReplyMarkup({ reply_markup: new InlineKeyboard().text('✖️ Cancel edit', `a:decancel:${suggestion.id}`) }).catch(() => {});
-      const prompt = await ctx.reply(`✏️ Editing dictionary suggestion #${suggestion.id}. Send the corrected German word or short phrase (maximum 120 characters). The bot will regenerate its Persian and English translations.`);
-      await db.setState(env.DB, 0, `dict_edit_${ctx.from.id}`, JSON.stringify({
-        suggestion_id: Number(suggestion.id), chat_id: Number(ctx.chat.id),
-        message_id: originalMessageId, started_at: seats.nowSec(), prompt_message_id: Number(prompt.message_id || 0),
-      }));
-      return;
-    }
-
-    if (act === 'decancel') {
-      const raw = await db.getState(env.DB, 0, `dict_edit_${ctx.from.id}`);
-      let editState = null;
-      try { editState = JSON.parse(raw || 'null'); } catch {}
-      await db.delState(env.DB, 0, `dict_edit_${ctx.from.id}`);
-      if (editState?.prompt_message_id) await bot.api.deleteMessage(ctx.chat.id, Number(editState.prompt_message_id)).catch(() => {});
-      const suggestion = await db.getDictionarySuggestion(env.DB, Number(a));
-      if (suggestion?.status === 'pending') {
-        return ctx.editMessageText(await dictionarySuggestionAdminText(suggestion), {
-          parse_mode: 'HTML', reply_markup: dictionarySuggestionKeyboard(suggestion.id),
-          disable_web_page_preview: true,
-        }).catch(() => {});
-      }
-      return;
-    }
+    if (act === 'de' || act === 'wordedit') return editChoice(ctx, env, act, Number(a), b, c);
+    if (act === 'decancel') return showAdminSettings(ctx, 'Edit cancelled.');
 
     if (act === 'dy' || act === 'dx') {
       const id = Number(a);
       const approve = act === 'dy';
-      await db.updateDictionaryStatus(env.DB, id, approve ? 'approved' : 'rejected');
+      if (!await db.updateDictionaryStatus(env.DB, id, approve ? 'approved' : 'rejected')) {
+        return showAdminSettings(ctx, 'This suggestion was already reviewed.');
+      }
       await db.setQuizDailyLimit(env.DB, await db.getQuizDailyLimit(env.DB)); // refresh cache
       return show(ctx, approve ? '✅ Approved – word will appear in quizzes.' : '❌ Rejected.',
         new InlineKeyboard().text('📚 Dictionary', 'a:dict'));
@@ -1953,7 +1882,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (act === 'annnew') {
       await db.setState(env.DB, 0, `ann_new_${ctx.from.id}`, String(seats.nowSec()));
       return show(ctx,
-        '✍️ Write a new channel announcement\n\nSend the complete message in your next message. The bot will save it as a draft, show you a preview, and wait for you to press Post. Supported formatting includes bold, italic, code, links and Markdown.\n\nYour text will be posted by Strenger Lehrer with the current version footer.',
+        '✍️ Write a new channel announcement\n\nSend the complete message in your next message. Supported formatting includes bold, italic, code, links and Markdown.',
         new InlineKeyboard().text('✖️ Cancel', 'a:annnewcancel'),
         { parse_mode: 'HTML' });
     }
@@ -2057,10 +1986,10 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
             const reminderId = Number(await db.getState(env.DB, 0, reminderKey) || 0);
             const currentScreen = Number(await db.getState(env.DB, adminId, 'last_screen') || 0);
             if (reminderId && reminderId !== currentScreen) await bot.api.deleteMessage(adminId, reminderId).catch(() => {});
-            await db.delState(env.DB, 0, reminderKey);
+            await db.setState(env.DB, 0, reminderKey, 'posted');
           }
         }
-        return showAnnouncementDraft(ctx, updated, '✅ Published successfully.');
+        return showAnnouncementDraft(ctx, updated);
       } catch (e) {
         await db.restoreAnnouncementDraft(env.DB, draftId);
         const kb = new InlineKeyboard()
@@ -2088,16 +2017,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
     if (act === 'wordbatch') {
       const batch = await db.getReportWordBatch(env.DB, Number(a));
       if (!batch || batch.status !== 'pending') return show(ctx, 'This word submission is no longer pending.', new InlineKeyboard().text('📥 Word suggestions', 'a:words'));
-      let words = [];
-      try { words = JSON.parse(batch.words || '[]'); } catch {}
-      const name = batch.first_name || batch.username || `User ${batch.user_id}`;
-      const who = `<a href="tg://user?id=${Number(batch.user_id)}">${escHtml(name)}</a> (ID: <code>${Number(batch.user_id)}</code>)`;
-      const body = `<b>📥 Words suggested by user</b>\n\n👤 ${who}\n📅 ${escHtml(batch.report_date)}\n\n` +
-        words.map((w, i) => `${i + 1}. <b>${ai.toTelegramHtml(w.word)}</b>\n   🇮🇷 ${ai.toTelegramHtml(w.fa)}\n   🇬🇧 ${ai.toTelegramHtml(w.en)}\n   <i>${ai.toTelegramHtml(w.context || '')}</i>`).join('\n\n');
-      const kb = new InlineKeyboard()
-        .text('✅ Approve all', `a:wordapprove:${batch.id}`)
-        .text('❌ Reject all', `a:wordreject:${batch.id}`).row()
-        .text('⬅️ Word suggestions', 'a:words');
+      const { body, kb } = batchView(batch);
       return show(ctx, body, kb, { parse_mode: 'HTML', disable_web_page_preview: true });
     }
 
@@ -2107,19 +2027,15 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       if (act === 'wordapprove') {
         let words = [];
         try { words = JSON.parse(batch.words || '[]'); } catch {}
-        for (const word of words) {
-          await db.addDictionarySuggestion(env.DB, batch.user_id, {
-            word: word.word, fa: word.fa, en: word.en, de: word.de,
-            wrong_fa: word.wrong_fa || [], wrong_en: word.wrong_en || [], wrong_de: word.wrong_de || [],
-          }, seats.nowSec(), 'approved');
-        }
-        await db.setReportWordBatchStatus(env.DB, batch.id, 'approved', ctx.from.id, seats.nowSec());
+        if (!await approveBatch(env.DB, batch, ctx.from.id)) return ctx.reply('The list changed. Reopen it to review.');
         const approvedKb = new InlineKeyboard()
           .text('📥 Word suggestions', 'a:words').row()
           .text('⬅️ Admin panel', 'a:menu');
         return show(ctx, `✅ Approved ${words.length} word(s) from ${batch.first_name || batch.username || batch.user_id}. They are now available for vocabulary quizzes.`, approvedKb);
       }
-      await db.setReportWordBatchStatus(env.DB, batch.id, 'rejected', ctx.from.id, seats.nowSec());
+      const rejected = await env.DB.prepare("UPDATE report_word_batches SET status='rejected', reviewed_by=?,reviewed_at=? WHERE id=? AND status='pending' AND words=?")
+        .bind(ctx.from.id, seats.nowSec(), batch.id, batch.words).run();
+      if (!rejected.meta.changes) return ctx.reply('The list changed. Reopen it to review.');
       const rejectedKb = new InlineKeyboard()
         .text('📥 Word suggestions', 'a:words').row()
         .text('⬅️ Admin panel', 'a:menu');
@@ -2292,7 +2208,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
         .text(t('en', 'vocab_level_b1'), 'a:vocab:level:B1')
         .row()
         .text(t('en', 'vocab_level_b2c1'), 'a:vocab:level:B2C1')
-        .text(t('en', 'vocab_level_a2') + ' (EXCL)', 'a:vocab:level:EXCL')
+        .text('Exclusive', 'a:vocab:level:EXCL')
         .row()
         .text(t('en', 'b_view_approved'), 'a:vocab:approved')
         .row()
@@ -2344,11 +2260,11 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       const suggesterName = suggester?.first_name || suggester?.username || `User ${suggestion.user_id}`;
       const suggesterHtml = `<a href="tg://user?id=${Number(suggestion.user_id)}">${escHtml(suggesterName)}</a> (ID <code>${Number(suggestion.user_id)}</code>)`;
       const text = `📚 <b>Vocabulary Suggestion</b>\n\n` +
-        `<b>${t('en', 'vocab_word')}:</b> ${ai.toTelegramHtml(suggestion.german)}\n` +
-        `<b>${t('en', 'vocab_meaning_fa')}:</b> ${ai.toTelegramHtml(suggestion.meaning_fa)}\n` +
-        `<b>${t('en', 'vocab_meaning_en')}:</b> ${ai.toTelegramHtml(suggestion.meaning_en)}\n` +
-        `<b>${t('en', 'vocab_meaning_de')}:</b> ${ai.toTelegramHtml(suggestion.meaning_de)}\n` +
-        `<b>${t('en', 'vocab_context')}:</b> ${ai.toTelegramHtml(suggestion.context)}\n` +
+        `<b>${t('en', 'vocab_word')}:</b> ${escHtml(suggestion.german)}\n` +
+        `<b>${t('en', 'vocab_meaning_fa')}:</b> ${escHtml(suggestion.meaning_fa)}\n` +
+        `<b>${t('en', 'vocab_meaning_en')}:</b> ${escHtml(suggestion.meaning_en)}\n` +
+        `<b>${t('en', 'vocab_meaning_de')}:</b> ${escHtml(suggestion.meaning_de)}\n` +
+        `<b>${t('en', 'vocab_context')}:</b> ${escHtml(suggestion.context)}\n` +
         `<b>${t('en', 'vocab_user')}:</b> ${suggesterHtml}\n` +
         `<b>Level:</b> ${escHtml(suggestion.level)}\n`;
       return show(ctx, text, kb, { parse_mode: 'HTML' });
@@ -2381,21 +2297,24 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
 
     // ---- Versioned Rules & Consent PDF ----
     if (act === 'rules' && !a) {
-      const text = `📜 <b>Rules & Consent Document</b>\n\nCurrent rules version: <code>${RULES_VERSION}</code>\nPDF languages: English and Persian.\n\nThe document is sent during first-use onboarding and its acceptance is stored in D1. Rules are maintained as a versioned source document; changing the policy requires updating the PDF, bumping RULES_VERSION, and deploying a new release.`;
+      const text = `📜 <b>Rules & Consent Document</b>\n\nCurrent rules version: <code>${RULES_VERSION}</code>\nSeparate English and Persian PDFs. German uses the translation language.\n\nThe document is sent during first-use onboarding and its acceptance is stored in D1. Rules are maintained as a versioned source document; changing the policy requires updating the PDF, bumping RULES_VERSION, and deploying a new release.`;
       const kb = new InlineKeyboard().text('📄 Send current PDF to me', 'a:rules:pdf').row()
         .text('⬅️ Settings', 'a:settings');
       return show(ctx, text, kb, { parse_mode: 'HTML' });
     }
 
     if (act === 'rules' && a === 'pdf') {
-      await ctx.replyWithDocument(new InputFile(rulesPdfBytes(), 'Strenger-Lehrer-Rules-EN-FA.pdf'), {
+      const user = await getUser(ctx);
+      if (!user.lang) return showLang(ctx);
+      if (!documentLanguage(user)) return showTranslationLanguage(ctx,user,'onboarding');
+      await ctx.replyWithDocument(rulesFile(user), {
         caption: 'Current Strenger Lehrer Rules & Data PDF.',
       });
       return showAdminSettings(ctx, 'Current rules PDF sent.');
     }
 
     if (act === 'rules' && (a === 'edit' || a === 'reset')) {
-      return show(ctx, `The old editable rules text is retired. The active policy is the versioned bilingual PDF (${RULES_VERSION}).`,
+      return show(ctx, `The old editable rules text is retired. The active policy is the versioned rules PDFs (${RULES_VERSION}).`,
         new InlineKeyboard().text('📄 Send current PDF to me', 'a:rules:pdf').row().text('⬅️ Settings', 'a:settings'));
     }
 
@@ -2416,19 +2335,20 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
       help: { key: 'custom_help', label: '📋 Help Text', parse: 'text' },
     };
 
-    if (textKeys[a]) {
+    if (act === 'texts' && Object.hasOwn(textKeys,a)) {
       const cfg = textKeys[a];
       const existing = await db.getState(env.DB, 0, cfg.key);
-      const current = existing ? (cfg.parse === 'json' ? JSON.stringify(JSON.parse(existing), null, 2) : existing) : 'Not set (using default)';
+      const visible = await panelText(cfg.key);
+      const current = visible || (existing ? 'Inactive legacy draft · ' + existing.slice(0,1200) : 'Not set (using default)');
       await db.setState(env.DB, 0, `texts_edit_${ctx.from.id}`, cfg.key);
       const kb = new InlineKeyboard()
         .text('🔄 Reset to Default', `a:texts:reset:${a}`)
         .row()
         .text('⬅️ Back', 'a:texts');
-      return show(ctx, `${cfg.label}\n\nCurrent value:\n${current}\n\nEnter new value (${cfg.parse === 'json' ? 'JSON format' : 'plain text'}):`, kb);
+      return show(ctx, `${cfg.label}\n\nCurrent value:\n${current}\n\nSend a plain text note of up to 1,200 characters. It will appear above the private menu or Help text for all languages.`, kb);
     }
 
-    if (act === 'texts' && a === 'reset' && b && textKeys[b]) {
+    if (act === 'texts' && a === 'reset' && b && Object.hasOwn(textKeys,b)) {
       await db.delState(env.DB, 0, textKeys[b].key);
       return showAdminSettings(ctx, `✅ ${textKeys[b].label} reset to default.`);
     }
@@ -2437,6 +2357,7 @@ export function registerPrivate(bot, env, learning, helpers = {}) {
   // Last-resort handler for private text that nothing else handled (e.g. unknown commands).
   // index.js registers it AFTER all commands.
   return {
+    gate,
     openMainMenu: async (userId) => {
       const user = await db.getUser(env.DB, Number(userId));
       if (!user) return;
